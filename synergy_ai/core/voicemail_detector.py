@@ -1,5 +1,5 @@
 """
-Voicemail Detector for NeuralSync
+Voicemail Detector for RingAI
 
 Provides Answering Machine Detection (AMD) using audio analysis:
 - Real-time detection of human vs machine
@@ -7,7 +7,7 @@ Provides Answering Machine Detection (AMD) using audio analysis:
 - Custom voicemail drop via Piper TTS
 - Fast detection targeting <2 seconds
 
-Author: NeuralSync Team
+Author: RingAI Team
 """
 
 import numpy as np

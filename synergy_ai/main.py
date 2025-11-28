@@ -1,5 +1,5 @@
 """
-NeuralSync - Streamlit Entry Point
+RingAI - Streamlit Entry Point
 Main application file with navigation and persistent WebPhone bar.
 
 Run with: streamlit run main.py
@@ -17,7 +17,7 @@ from core.webphone import get_webphone_html
 # ==================== PAGE CONFIGURATION ====================
 
 st.set_page_config(
-    page_title="NeuralSync",
+    page_title="RingAI",
     page_icon=None,
     layout="wide",
     initial_sidebar_state="expanded"
@@ -33,7 +33,7 @@ render_sidebar("Home")
 
 # ==================== MAIN CONTENT AREA ====================
 
-st.title("NeuralSync")
+st.title("RingAI")
 st.markdown("AI-Powered Voice Automation Platform")
 st.markdown("---")
 
@@ -132,17 +132,17 @@ col_sys1, col_sys2, col_sys3 = st.columns(3)
 with col_sys1:
     st.markdown("""
         <div style='padding: 1rem; background: #1e1e1e; border-radius: 12px; border: 1px solid rgba(255,255,255,0.06);'>
-            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.4);'>Database</div>
+            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.7);'>Database</div>
             <div style='font-size: 1rem; color: #22c55e; font-weight: 600; margin-top: 0.25rem;'>Connected</div>
         </div>
     """, unsafe_allow_html=True)
 
 with col_sys2:
-    status_color = "#22c55e" if active_campaigns else "#666666"
+    status_color = "#22c55e" if active_campaigns else "#cccccc"
     status_text = "Running" if active_campaigns else "Idle"
     st.markdown(f"""
         <div style='padding: 1rem; background: #1e1e1e; border-radius: 12px; border: 1px solid rgba(255,255,255,0.06);'>
-            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.4);'>Campaigns</div>
+            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.7);'>Campaigns</div>
             <div style='font-size: 1rem; color: {status_color}; font-weight: 600; margin-top: 0.25rem;'>{status_text}</div>
         </div>
     """, unsafe_allow_html=True)
@@ -150,7 +150,7 @@ with col_sys2:
 with col_sys3:
     st.markdown("""
         <div style='padding: 1rem; background: #1e1e1e; border-radius: 12px; border: 1px solid rgba(255,255,255,0.06);'>
-            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.4);'>WebPhone</div>
+            <div style='font-size: 0.75rem; color: rgba(255,255,255,0.7);'>WebPhone</div>
             <div style='font-size: 1rem; color: #22c55e; font-weight: 600; margin-top: 0.25rem;'>Ready</div>
         </div>
     """, unsafe_allow_html=True)

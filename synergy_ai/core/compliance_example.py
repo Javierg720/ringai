@@ -1,11 +1,11 @@
 """
-NeuralSync - Compliance Module Usage Examples
+RingAI - Compliance Module Usage Examples
 Demonstrates how to use the ComplianceChecker for DNC, TCPA, and opt-out tracking.
 """
 
 import logging
-from synergy_ai.core.compliance import get_compliance_checker
-from synergy_ai.utils.storage import get_db
+from ringai_ai.core.compliance import get_compliance_checker
+from ringai_ai.utils.storage import get_db
 
 # Configure logging
 logging.basicConfig(
@@ -212,7 +212,7 @@ def example_full_call_flow():
 
 if __name__ == "__main__":
     print("=" * 60)
-    print("NeuralSync - Compliance Module Examples")
+    print("RingAI - Compliance Module Examples")
     print("=" * 60)
 
     # Run all examples

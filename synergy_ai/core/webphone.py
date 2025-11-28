@@ -1,5 +1,5 @@
 """
-WebRTC Softphone Component for NeuralSync
+WebRTC Softphone Component for RingAI
 Generates jsSIP-based WebRTC softphone HTML/JS for embedding in Streamlit
 """
 
@@ -126,7 +126,7 @@ def get_webphone_bar_css() -> str:
 
         .hangup-button:disabled {
             background: rgba(142, 142, 147, 0.3);
-            color: rgba(255, 255, 255, 0.3);
+            color: rgba(255, 255, 255, 0.6);
             cursor: not-allowed;
             box-shadow: none;
         }
@@ -148,7 +148,7 @@ def get_webphone_bar_css() -> str:
 
         .action-button:disabled {
             background: rgba(255, 255, 255, 0.05);
-            color: rgba(255, 255, 255, 0.3);
+            color: rgba(255, 255, 255, 0.6);
             cursor: not-allowed;
         }
 
@@ -479,7 +479,7 @@ def get_webphone_html(
             JsSIP.debug.enable('JsSIP:*');
 
             // Expose to window for debugging
-            window.synergyWebphone = {{
+            window.ringaiWebphone = {{
                 ua: ua,
                 currentSession: () => currentSession,
                 makeCall: (target) => {{
@@ -517,8 +517,8 @@ def make_call(extension: str, target: str) -> str:
     """
     return f"""
     <script>
-        if (window.synergyWebphone) {{
-            window.synergyWebphone.makeCall('{target}');
+        if (window.ringaiWebphone) {{
+            window.ringaiWebphone.makeCall('{target}');
         }} else {{
             console.error('Webphone not initialized');
         }}
@@ -535,12 +535,12 @@ def get_webphone_status_check() -> str:
     """
     return """
     <script>
-        if (window.synergyWebphone && window.synergyWebphone.ua) {
-            const ua = window.synergyWebphone.ua;
+        if (window.ringaiWebphone && window.ringaiWebphone.ua) {
+            const ua = window.ringaiWebphone.ua;
             const status = {
                 isRegistered: ua.isRegistered(),
                 isConnected: ua.isConnected(),
-                inCall: window.synergyWebphone.currentSession() !== null
+                inCall: window.ringaiWebphone.currentSession() !== null
             };
             window.parent.postMessage({
                 type: 'webphone_status',

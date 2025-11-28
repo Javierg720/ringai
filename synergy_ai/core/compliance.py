@@ -1,5 +1,5 @@
 """
-NeuralSync - Compliance Checker
+RingAI - Compliance Checker
 Real-time DNC list checking, TCPA compliance (8am-9pm local time), and opt-out tracking.
 Production-grade compliance enforcement for outbound calling.
 """
@@ -11,7 +11,7 @@ from typing import Tuple, Optional, List
 from dataclasses import dataclass
 import pytz
 
-from synergy_ai.utils.storage import get_db
+from ringai_ai.utils.storage import get_db
 
 log = logging.getLogger(__name__)
 

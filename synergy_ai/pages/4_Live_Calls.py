@@ -1,25 +1,21 @@
 """
-NeuralSync - Live Calls Monitoring
-Real-time call monitoring with clickable agent cards for Listen, Takeover, and Hangup
+RingAI - Live Calls Monitoring
+Real-time call monitoring via SignalWire Cloud
 """
 
 import streamlit as st
 import time
 from datetime import datetime
 from typing import Dict, List, Any
-import random
 
 from utils.styling import apply_ios_styling, render_sidebar
 from utils.storage import get_db
-from core.sip_manager import get_sip_manager
-from core.dialer import get_dialer
-
 
 apply_ios_styling()
 render_sidebar("Live Calls")
 
-if "selected_agent" not in st.session_state:
-    st.session_state.selected_agent = None
+if "selected_call" not in st.session_state:
+    st.session_state.selected_call = None
 
 
 def format_duration(seconds: int) -> str:
@@ -32,194 +28,179 @@ def format_duration(seconds: int) -> str:
         return f"{hours:02d}:{mins:02d}:{secs:02d}"
 
 
-def is_demo_mode() -> bool:
-    return st.session_state.get('demo_mode', True)
-
-
-def get_live_agents() -> List[Dict[str, Any]]:
-    if is_demo_mode():
-        return [
-            {'id': 'bot-001', 'name': 'Agent 1', 'extension': '6001', 'status': 'talking',
-             'phone_number': '+1 (555) 123-4567', 'lead_name': 'John Smith',
-             'duration': random.randint(45, 180), 'campaign': 'Summer Promo',
-             'sentiment': 'positive', 'channel_id': 'PJSIP/6001-00000001'},
-            {'id': 'bot-002', 'name': 'Agent 2', 'extension': '6002', 'status': 'talking',
-             'phone_number': '+1 (555) 234-5678', 'lead_name': 'Jane Doe',
-             'duration': random.randint(20, 90), 'campaign': 'Summer Promo',
-             'sentiment': 'neutral', 'channel_id': 'PJSIP/6002-00000002'},
-            {'id': 'bot-003', 'name': 'Agent 3', 'extension': '6003', 'status': 'ringing',
-             'phone_number': '+1 (555) 345-6789', 'lead_name': 'Bob Wilson',
-             'duration': random.randint(5, 15), 'campaign': 'Q4 Outreach',
-             'sentiment': None, 'channel_id': 'PJSIP/6003-00000003'},
-            {'id': 'bot-004', 'name': 'Agent 4', 'extension': '6004', 'status': 'idle',
-             'phone_number': None, 'lead_name': None, 'duration': 0,
-             'campaign': None, 'sentiment': None, 'channel_id': None},
-            {'id': 'bot-005', 'name': 'Agent 5', 'extension': '6005', 'status': 'talking',
-             'phone_number': '+1 (555) 456-7890', 'lead_name': 'Alice Brown',
-             'duration': random.randint(60, 240), 'campaign': 'Q4 Outreach',
-             'sentiment': 'negative', 'channel_id': 'PJSIP/6005-00000005'},
-            {'id': 'bot-006', 'name': 'Agent 6', 'extension': '6006', 'status': 'idle',
-             'phone_number': None, 'lead_name': None, 'duration': 0,
-             'campaign': None, 'sentiment': None, 'channel_id': None},
-        ]
-
-    agents = []
+def get_live_calls() -> List[Dict[str, Any]]:
+    """Get live calls from SignalWire."""
+    calls = []
     try:
-        dialer = get_dialer()
-        sip_manager = get_sip_manager()
-        for bot_id, bot in dialer.bots.items():
-            channel = sip_manager.get_channel_by_bot(bot_id)
-            duration = 0
-            if bot.current_lead and bot.current_lead.last_attempt:
-                duration = int((datetime.now() - bot.current_lead.last_attempt).total_seconds())
-            agents.append({
-                'id': bot_id,
-                'name': f'Agent {bot_id[-3:]}',
-                'extension': bot.extension if hasattr(bot, 'extension') else 'N/A',
-                'status': bot.state.value if hasattr(bot.state, 'value') else 'idle',
-                'phone_number': bot.current_lead.phone_number if bot.current_lead else None,
-                'lead_name': bot.current_lead.name if bot.current_lead else None,
-                'duration': duration,
-                'campaign': bot.campaign_id,
-                'sentiment': None,
-                'channel_id': channel.channel_id if channel else None,
-            })
+        from core.signalwire_manager import get_signalwire_manager
+        manager = get_signalwire_manager()
+        call_sids = manager.list_active_calls()
+
+        for sid in call_sids:
+            try:
+                call = manager.client.calls(sid).fetch()
+                duration = call.duration or 0
+                if call.start_time:
+                    duration = int((datetime.now() - call.start_time.replace(tzinfo=None)).total_seconds())
+
+                calls.append({
+                    'call_sid': sid,
+                    'from_number': call.from_,
+                    'to_number': call.to,
+                    'status': call.status,
+                    'direction': call.direction,
+                    'duration': duration,
+                    'start_time': call.start_time
+                })
+            except Exception as e:
+                calls.append({
+                    'call_sid': sid,
+                    'status': 'in-progress',
+                    'duration': 0
+                })
     except Exception as e:
-        st.error(f"Error fetching agents: {e}")
-    return agents
+        st.error(f"Cannot connect to SignalWire: {e}")
+    return calls
 
 
-def get_demo_transcript(agent_id: str) -> str:
-    transcripts = {
-        'bot-001': """[00:05] Agent: Hello! This is Sarah from NeuralSync. Am I speaking with John Smith?
-[00:08] Customer: Yes, this is John.
-[00:10] Agent: Great! I'm calling about our summer promotion. Do you have a moment?
-[00:15] Customer: Sure, what's this about?
-[00:18] Agent: We're offering 50% off our premium plan for new customers...
-[00:25] Customer: That sounds interesting, tell me more.""",
-        'bot-002': """[00:03] Agent: Hi, this is Mike from NeuralSync. Is this Jane?
-[00:06] Customer: Speaking.
-[00:08] Agent: I wanted to follow up on the information you requested...
-[00:12] Customer: Oh yes, I remember filling out that form.""",
-        'bot-003': """[Ringing...]
-[Waiting for answer...]""",
-        'bot-005': """[00:02] Agent: Hello, am I speaking with Alice Brown?
-[00:05] Customer: Yes, but I'm really busy right now.
-[00:08] Agent: I understand, this will only take a moment...
-[00:12] Customer: I've told you people before, I'm not interested.
-[00:15] Agent: I apologize for the inconvenience. May I ask what concerns you have?""",
+def get_status_color(status: str) -> str:
+    colors = {
+        "queued": "#b8b8b8",
+        "ringing": "#FF9F0A",
+        "in-progress": "#30D158",
+        "completed": "#3b82f6",
+        "busy": "#e85d04",
+        "failed": "#ef4444",
+        "no-answer": "#ef4444",
     }
-    return transcripts.get(agent_id, "[No active transcript]")
+    return colors.get(status, "#d0d0d0")
 
 
 # ==================== MAIN UI ====================
 
 st.title("Live Calls")
-st.caption("Click an agent to monitor their call")
 
-agents = get_live_agents()
+# SignalWire status banner
+try:
+    from core.signalwire_manager import get_signalwire_manager
+    manager = get_signalwire_manager()
+    st.success("Connected to SignalWire Cloud")
+except Exception as e:
+    st.error(f"SignalWire not configured: {e}")
+    st.stop()
 
-active_calls = [a for a in agents if a['status'] in ['talking', 'ringing']]
-talking = [a for a in agents if a['status'] == 'talking']
-idle = [a for a in agents if a['status'] == 'idle']
+st.caption("Monitor active SignalWire calls in real-time")
 
-stat_col1, stat_col2, stat_col3, stat_col4 = st.columns(4)
+calls = get_live_calls()
+
+# Stats row
+stat_col1, stat_col2, stat_col3 = st.columns(3)
 with stat_col1:
-    st.metric("Total Agents", len(agents))
+    st.metric("Active Calls", len(calls))
 with stat_col2:
-    st.metric("Active Calls", len(active_calls))
+    talking = len([c for c in calls if c.get('status') == 'in-progress'])
+    st.metric("In Progress", talking)
 with stat_col3:
-    st.metric("Talking", len(talking))
-with stat_col4:
-    st.metric("Idle", len(idle))
+    ringing = len([c for c in calls if c.get('status') == 'ringing'])
+    st.metric("Ringing", ringing)
 
 st.markdown("---")
 
-col_cards, col_monitor = st.columns([1, 2])
-
-with col_cards:
-    st.markdown("**Agents**")
-
-    # CSS for left-aligned buttons
+if not calls:
     st.markdown("""
-        <style>
-        [data-testid="stHorizontalBlock"] .stButton button {
-            text-align: left !important;
-            justify-content: flex-start !important;
-        }
-        </style>
+        <div style="
+            background: #1e1e1e;
+            border-radius: 12px;
+            border: 1px solid rgba(255,255,255,0.06);
+            padding: 3rem;
+            text-align: center;
+            color: rgba(255,255,255,0.7);
+        ">
+            <div style="font-size: 2.5rem; margin-bottom: 1rem;">📞</div>
+            <div style="font-size: 1.25rem; margin-bottom: 0.5rem;">No Active Calls</div>
+            <div style="font-size: 0.9rem;">Start a campaign to see live calls here</div>
+        </div>
     """, unsafe_allow_html=True)
+else:
+    # Display call cards
+    col_list, col_detail = st.columns([1, 2])
 
-    for agent in agents:
-        is_selected = st.session_state.selected_agent == agent['id']
+    with col_list:
+        st.markdown("**Active Calls**")
 
-        # Color wheel equivalents of iMessage blue (#007AFF)
-        # Green: #30D158, Yellow/Orange: #FF9F0A, Gray: #8E8E93
-        status_color = {"talking": "#30D158", "ringing": "#FF9F0A", "idle": "#8E8E93"}.get(agent['status'], "#8E8E93")
+        for call in calls:
+            is_selected = st.session_state.selected_call == call['call_sid']
+            status_color = get_status_color(call.get('status', 'unknown'))
 
-        if agent['status'] in ['talking', 'ringing']:
-            info_text = f"{agent['phone_number'] or 'Dialing...'} | {format_duration(agent['duration'])}"
+            to_num = call.get('to_number', 'Unknown')
+            duration = call.get('duration', 0)
+
+            st.markdown(f"""
+                <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0;">
+                    <span style="color: {status_color}; font-size: 12px;">●</span>
+                    <span style="color: #fff; font-weight: 500;">{to_num}</span>
+                    <span style="color: rgba(255,255,255,0.8); font-size: 0.85rem;">| {format_duration(duration)}</span>
+                </div>
+            """, unsafe_allow_html=True)
+
+            btn_type = "primary" if is_selected else "secondary"
+            if st.button("Select", key=f"call_{call['call_sid']}", use_container_width=True, type=btn_type):
+                st.session_state.selected_call = call['call_sid']
+                st.rerun()
+
+    with col_detail:
+        selected_sid = st.session_state.selected_call
+
+        if selected_sid:
+            selected_call = next((c for c in calls if c['call_sid'] == selected_sid), None)
+
+            if selected_call:
+                st.markdown("### Call Details")
+
+                detail_col1, detail_col2 = st.columns(2)
+
+                with detail_col1:
+                    st.markdown(f"**Call SID:** `{selected_call['call_sid'][:20]}...`")
+                    st.markdown(f"**To:** {selected_call.get('to_number', 'N/A')}")
+                    st.markdown(f"**From:** {selected_call.get('from_number', 'N/A')}")
+
+                with detail_col2:
+                    st.markdown(f"**Status:** {selected_call.get('status', 'unknown')}")
+                    st.markdown(f"**Direction:** {selected_call.get('direction', 'N/A')}")
+                    st.markdown(f"**Duration:** {format_duration(selected_call.get('duration', 0))}")
+
+                st.markdown("---")
+                st.markdown("**Controls**")
+
+                btn_col1, btn_col2 = st.columns(2)
+
+                with btn_col1:
+                    if st.button("Refresh", use_container_width=True, type="primary"):
+                        st.rerun()
+
+                with btn_col2:
+                    if st.button("Hangup Call", use_container_width=True):
+                        try:
+                            import asyncio
+                            result = asyncio.run(manager.hangup(selected_call['call_sid']))
+                            if result.get('success'):
+                                st.success("Call terminated")
+                                st.session_state.selected_call = None
+                                time.sleep(1)
+                                st.rerun()
+                            else:
+                                st.error(f"Failed: {result.get('error', 'Unknown error')}")
+                        except Exception as e:
+                            st.error(f"Error: {e}")
+            else:
+                st.info("Selected call no longer active")
+                st.session_state.selected_call = None
         else:
-            info_text = "Idle"
-
-        # Render card with colored dot using HTML
-        st.markdown(f"""
-            <div style="display: flex; align-items: center; gap: 8px; padding: 2px 0;">
-                <span style="color: {status_color}; font-size: 12px;">●</span>
-                <span style="color: #fff; font-weight: 500;">{agent['name']}</span>
-                <span style="color: rgba(255,255,255,0.5); font-size: 0.85rem;">| {info_text}</span>
-            </div>
-        """, unsafe_allow_html=True)
-
-        btn_type = "primary" if is_selected else "secondary"
-        if st.button(f"Select", key=f"agent_{agent['id']}", use_container_width=True, type=btn_type):
-            st.session_state.selected_agent = agent['id']
-            st.rerun()
-
-with col_monitor:
-    selected_id = st.session_state.selected_agent
-
-    if selected_id:
-        selected_agent = next((a for a in agents if a['id'] == selected_id), None)
-
-        if selected_agent and selected_agent['status'] in ['talking', 'ringing']:
-            detail_col1, detail_col2 = st.columns(2)
-
-            with detail_col1:
-                st.markdown(f"**Phone:** {selected_agent['phone_number'] or 'N/A'}")
-                st.markdown(f"**Lead:** {selected_agent['lead_name'] or 'Unknown'}")
-
-            with detail_col2:
-                st.markdown(f"**Campaign:** {selected_agent['campaign'] or 'N/A'}")
-                sentiment_text = {"positive": "Positive", "neutral": "Neutral", "negative": "Negative"}.get(selected_agent['sentiment'], "N/A")
-                st.markdown(f"**Sentiment:** {sentiment_text}")
-
-            st.markdown("---")
-
-            st.markdown("**Live Transcript**")
-            transcript = get_demo_transcript(selected_agent['id']) if is_demo_mode() else "[Live transcript would appear here]"
-            st.text_area("", value=transcript, height=200, disabled=True, label_visibility="collapsed")
-
-            st.markdown("---")
-
-            st.markdown("**Controls**")
-            btn_col1, btn_col2, btn_col3 = st.columns(3)
-
-            with btn_col1:
-                if st.button("Listen", use_container_width=True, type="primary"):
-                    st.success(f"Listening to {selected_agent['name']}...")
-
-            with btn_col2:
-                if st.button("Takeover", use_container_width=True):
-                    st.warning(f"Taking over from {selected_agent['name']}...")
-
-            with btn_col3:
-                if st.button("Hangup", use_container_width=True):
-                    st.error(f"Hanging up {selected_agent['name']}'s call...")
+            st.info("Select a call to view details")
 
 st.markdown("---")
-st.caption("NeuralSync - Live Call Monitoring")
+st.caption("RingAI - Live Call Monitoring | SignalWire Cloud")
 
-# Auto-refresh every 2 seconds
-time.sleep(2)
+# Auto-refresh every 3 seconds
+time.sleep(3)
 st.rerun()

@@ -1,5 +1,5 @@
 """
-NeuralSync - Predictive Dialer
+RingAI - Predictive Dialer
 Bot pool management with ratio-based predictive dialing
 Handles 1-20 concurrent bots, campaigns, lead queues, and compliance
 """
@@ -13,7 +13,10 @@ from enum import Enum
 from collections import defaultdict
 import time
 
-from core.sip_manager import get_sip_manager
+# Telephony manager - SignalWire Cloud only (Asterisk removed)
+from core.signalwire_manager import get_signalwire_manager as get_telephony_manager
+USE_SIGNALWIRE = True  # Always use SignalWire - Asterisk has been removed
+
 # Placeholder imports - these modules will be implemented separately
 # from core.bot import Bot
 # from core.compliance import ComplianceChecker
@@ -48,6 +51,7 @@ class Lead:
     priority: int = 0
     attempts: int = 0
     last_attempt: Optional[datetime] = None
+    name: str = ""  # Lead name for prompt variable substitution
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __lt__(self, other):
@@ -85,9 +89,10 @@ class Campaign:
     total_calls: int = 0
     successful_calls: int = 0
     failed_calls: int = 0
-    context: str = "synergy-bot"
+    context: str = "ringai-bot"
     extension: str = "1000"
     caller_id: str = ""
+    agent_id: Optional[int] = None  # ID of the AI agent to use for this campaign
 
 
 @dataclass
@@ -147,8 +152,9 @@ class PredictiveDialer:
         # Compliance checker (placeholder)
         # self.compliance = ComplianceChecker()
 
-        # SIP Manager
-        self.sip_manager = None
+        # Telephony Manager (SignalWire or Asterisk AMI)
+        self.telephony_manager = None
+        self.use_signalwire = USE_SIGNALWIRE
 
         # Background tasks
         self.dialer_task: Optional[asyncio.Task] = None
@@ -166,10 +172,15 @@ class PredictiveDialer:
     async def initialize(self):
         """Initialize dialer and dependencies"""
         try:
-            self.sip_manager = get_sip_manager()
-            if not self.sip_manager.connected:
-                log.warning("SIP Manager not connected, attempting connection...")
-                await self.sip_manager.connect()
+            self.telephony_manager = get_telephony_manager()
+
+            # For Asterisk AMI, we need to connect; SignalWire uses REST (stateless)
+            if not self.use_signalwire:
+                if not self.telephony_manager.connected:
+                    log.warning("SIP Manager not connected, attempting connection...")
+                    await self.telephony_manager.connect()
+            else:
+                log.info("Using SignalWire cloud telephony")
 
             # Start background tasks
             self.dialer_task = asyncio.create_task(self._dialer_loop())
@@ -184,9 +195,10 @@ class PredictiveDialer:
     # ========== Campaign Management ==========
 
     async def create_campaign(self, campaign_id: str, name: str,
-                             context: str = "synergy-bot",
+                             context: str = "ringai-bot",
                              extension: str = "1000",
-                             caller_id: str = "") -> Campaign:
+                             caller_id: str = "",
+                             agent_id: Optional[int] = None) -> Campaign:
         """
         Create a new campaign
 
@@ -196,6 +208,7 @@ class PredictiveDialer:
             context: Asterisk context for calls
             extension: Extension to dial
             caller_id: Caller ID to use
+            agent_id: ID of the AI agent to use for this campaign
 
         Returns:
             Created campaign
@@ -209,10 +222,11 @@ class PredictiveDialer:
                 name=name,
                 context=context,
                 extension=extension,
-                caller_id=caller_id
+                caller_id=caller_id,
+                agent_id=agent_id
             )
             self.campaigns[campaign_id] = campaign
-            log.info(f"Campaign created: {campaign_id} - {name}")
+            log.info(f"Campaign created: {campaign_id} - {name} (agent_id={agent_id})")
             return campaign
 
     async def start_campaign(self, campaign_id: str) -> bool:
@@ -322,6 +336,7 @@ class PredictiveDialer:
                     phone_number=lead_data['phone_number'],
                     campaign_id=campaign_id,
                     priority=lead_data.get('priority', 0),
+                    name=lead_data.get('name', ''),  # Lead name for prompt variables
                     metadata=lead_data.get('metadata', {})
                 )
                 campaign.leads.append(lead)
@@ -708,24 +723,55 @@ class PredictiveDialer:
             #     bot.current_lead = None
             #     return
 
-            # Originate call via SIP Manager
-            if self.sip_manager and self.sip_manager.connected:
+            # Originate call via Telephony Manager (SignalWire or Asterisk)
+            can_dial = self.telephony_manager is not None
+            if not self.use_signalwire:
+                can_dial = can_dial and self.telephony_manager.connected
+
+            if can_dial:
+                # Extract first_name from lead.name (first word) for personalized voicemails
+                lead_name = lead.name if hasattr(lead, 'name') and lead.name else ''
+                first_name = lead_name.split()[0] if lead_name else ''
+
+                # Get business_name from lead metadata if available
+                business_name = ''
+                if hasattr(lead, 'metadata') and lead.metadata:
+                    business_name = lead.metadata.get('business_name', '')
+
                 variables = {
                     'BOT_ID': bot.bot_id,
                     'LEAD_ID': lead.lead_id,
-                    'CAMPAIGN_ID': campaign.campaign_id
+                    'CAMPAIGN_ID': campaign.campaign_id,
+                    'agent_id': str(campaign.agent_id) if hasattr(campaign, 'agent_id') and campaign.agent_id else '',
+                    'lead_name': lead_name,
+                    'first_name': first_name,
+                    'business_name': business_name
                 }
 
-                response = await self.sip_manager.originate(
-                    endpoint=lead.phone_number,
-                    exten=campaign.extension,
-                    context=campaign.context,
-                    caller_id=campaign.caller_id or "NeuralSync",
-                    variables=variables,
-                    timeout_ms=30000
-                )
+                if self.use_signalwire:
+                    # SignalWire cloud originate
+                    response = await self.telephony_manager.originate(
+                        endpoint=lead.phone_number,
+                        caller_id=campaign.caller_id or None,
+                        variables=variables,
+                        timeout_ms=30000
+                    )
+                    call_success = response.get('status') in ['queued', 'initiated', 'ringing']
+                    if call_success:
+                        bot.channel_id = response.get('call_sid')  # Store call_sid for hangup
+                else:
+                    # Asterisk AMI originate
+                    response = await self.telephony_manager.originate(
+                        endpoint=lead.phone_number,
+                        exten=campaign.extension,
+                        context=campaign.context,
+                        caller_id=campaign.caller_id or "RingAI",
+                        variables=variables,
+                        timeout_ms=30000
+                    )
+                    call_success = response.get('Response') == 'Success'
 
-                if response.get('Response') == 'Success':
+                if call_success:
                     bot.state = BotState.RINGING
                     lead.attempts += 1
                     lead.last_attempt = datetime.now()
@@ -798,9 +844,9 @@ class PredictiveDialer:
                 bot.current_lead = None
 
             # Hangup any active channel
-            if bot.channel_id and self.sip_manager:
+            if bot.channel_id and self.telephony_manager:
                 try:
-                    await self.sip_manager.hangup(bot.channel_id)
+                    await self.telephony_manager.hangup(bot.channel_id)
                 except Exception:
                     pass
                 bot.channel_id = None

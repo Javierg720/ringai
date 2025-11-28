@@ -1,5 +1,5 @@
 """
-AI Agents Management - NeuralSync
+AI Agents Management - RingAI
 Create, edit, and test AI voice agents with customizable prompts and voice settings.
 """
 
@@ -16,14 +16,15 @@ from utils.prompts import get_variable_buttons, AVAILABLE_VARIABLES
 
 
 # Test voice phrase
-TEST_VOICE_PHRASE = "Hello, I'm your agent from NeuralSync. Do you like the sound of my voice?"
+TEST_VOICE_PHRASE = "Hello, I'm your agent from RingAI. Do you like the sound of my voice?"
 
 # Piper US English voices with descriptions
+# Recommended: en_US-lessac-medium for warm, East-Coast confidence tone
 PIPER_VOICES = {
-    # Female voices
-    "en_US-amy-medium": "Amy (Female, US)",
-    "en_US-lessac-medium": "Lessac (Female, US)",
+    # Female voices (recommended for closing)
+    "en_US-lessac-medium": "Lessac (Female, US) - RECOMMENDED",
     "en_US-lessac-high": "Lessac HQ (Female, US)",
+    "en_US-amy-medium": "Amy (Female, US)",
     "en_US-kathleen-low": "Kathleen (Female, US)",
     "en_US-kristin-medium": "Kristin (Female, US)",
     "en_US-ljspeech-medium": "LJSpeech (Female, US)",
@@ -37,6 +38,14 @@ PIPER_VOICES = {
     "en_US-arctic-medium": "Arctic (Male, US)",
     "en_US-hfc_male-medium": "HFC Male (Male, US)",
     "en_US-libritts-high": "LibriTTS (Multi, US)",
+}
+
+# Optimal Piper settings for natural-sounding outbound calls
+PIPER_OPTIMAL_SETTINGS = {
+    "speed": 1.05,        # Slightly faster than default (1.0 too robotic)
+    "noise_scale": 0.33,  # Reduced from 0.66 for cleaner phone audio
+    "length_scale": 1.0,  # Keep default
+    "sentence_silence": 0.18,  # Natural pause between sentences
 }
 
 
@@ -108,28 +117,36 @@ def download_piper_voice(voice_name: str) -> Path:
         return None
 
 
-def generate_test_audio(voice_model: str, text: str = TEST_VOICE_PHRASE) -> bytes:
+def generate_test_audio(voice_model: str, text: str = TEST_VOICE_PHRASE, speed: float = None) -> bytes:
     """
-    Generate test audio using Piper TTS.
+    Generate test audio using Piper TTS with optimal settings.
     Returns audio bytes in WAV format.
     """
     try:
         import wave
         import io
         from piper import PiperVoice
+        from piper.config import SynthesisConfig
 
         # Download voice if needed
         model_path = download_piper_voice(voice_model)
         if not model_path:
             return None
 
-        # Load voice and synthesize
+        # Load voice
         voice = PiperVoice.load(str(model_path))
+
+        # Use optimal settings for natural outbound call audio
+        syn_config = SynthesisConfig(
+            noise_scale=PIPER_OPTIMAL_SETTINGS["noise_scale"],
+            length_scale=1.0 / (speed or PIPER_OPTIMAL_SETTINGS["speed"]),  # Inverse for length
+            noise_w_scale=0.8,
+        )
 
         # Create WAV in memory
         audio_buffer = io.BytesIO()
         with wave.open(audio_buffer, 'wb') as wav_file:
-            voice.synthesize_wav(text, wav_file)
+            voice.synthesize_wav(text, wav_file, syn_config=syn_config)
 
         audio_buffer.seek(0)
         return audio_buffer.read()
@@ -137,22 +154,25 @@ def generate_test_audio(voice_model: str, text: str = TEST_VOICE_PHRASE) -> byte
     except Exception as e:
         st.warning(f"Piper TTS error: {e}")
 
-        # Fallback to edge-tts
+        # Fallback to edge-tts with optimal settings
         try:
             import edge_tts
             import io
 
-            # Map to edge-tts voices as fallback
+            # Map to edge-tts voices as fallback (en-US-AvaNeural recommended for closing)
             edge_voices = {
+                "en_US-lessac-medium": "en-US-AvaNeural",  # Best match for Lessac
                 "en_US-amy-medium": "en-US-JennyNeural",
-                "en_US-lessac-medium": "en-US-AriaNeural",
                 "en_US-joe-medium": "en-US-GuyNeural",
                 "en_US-john-medium": "en-US-ChristopherNeural",
+                "en_US-danny-low": "en-US-DavisNeural",
+                "en_US-bryce-medium": "en-US-AndrewNeural",
             }
-            edge_voice = edge_voices.get(voice_model, "en-US-JennyNeural")
+            edge_voice = edge_voices.get(voice_model, "en-US-AvaNeural")
 
             async def generate():
-                communicate = edge_tts.Communicate(text, edge_voice)
+                # Rate +8%, Pitch +2Hz for optimal closing tone
+                communicate = edge_tts.Communicate(text, edge_voice, rate="+8%", pitch="+2Hz")
                 audio_buffer = io.BytesIO()
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
@@ -192,47 +212,110 @@ if 'editing_agent_id' not in st.session_state:
     st.session_state.editing_agent_id = None
 if 'show_create_form' not in st.session_state:
     st.session_state.show_create_form = False
+if 'agent_prompt_draft' not in st.session_state:
+    st.session_state.agent_prompt_draft = ""
+if 'agent_vm_draft' not in st.session_state:
+    st.session_state.agent_vm_draft = ""
+
+# ==================== EDIT AGENT DIALOG ====================
+@st.dialog("Edit Agent", width="large")
+def edit_agent_dialog(agent_id):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        st.error("Agent not found")
+        return
+
+    st.markdown(f"**Editing: {agent['name']}**")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        edit_name = st.text_input("Agent Name *", value=agent['name'] or "")
+
+        # Voice selection with test button
+        voice_col1, voice_col2 = st.columns([3, 1])
+        with voice_col1:
+            edit_voice = st.selectbox(
+                "Voice Model",
+                options=list(PIPER_VOICES.keys()),
+                format_func=lambda x: PIPER_VOICES.get(x, x),
+                index=list(PIPER_VOICES.keys()).index(agent['voice_model']) if agent.get('voice_model') in PIPER_VOICES else 0,
+                key="edit_voice_select"
+            )
+        with voice_col2:
+            st.write("")  # Spacer
+            if st.button("Test", key="test_edit_voice", use_container_width=True):
+                with st.spinner("Generating..."):
+                    audio_data = generate_test_audio(edit_voice)
+                    if audio_data:
+                        st.session_state.edit_dialog_audio = audio_data
+                        st.session_state.edit_dialog_voice = edit_voice
+
+        edit_speed = st.slider("Speed", 0.5, 2.0, float(agent.get('speed', 1.0)), 0.1)
+        edit_temp = st.slider("Temperature", 0.0, 1.0, float(agent.get('temperature', 0.7)), 0.05)
+
+    with col2:
+        edit_pitch = st.slider("Pitch", 0.5, 2.0, float(agent.get('pitch', 1.0)), 0.1)
+        edit_interrupt = st.slider("Interrupt Sensitivity", 0.0, 1.0, float(agent.get('interrupt_sensitivity', 0.5)), 0.05)
+
+        # Show audio player if test audio was generated
+        if 'edit_dialog_audio' in st.session_state and st.session_state.edit_dialog_audio:
+            st.markdown(f"**Preview:**")
+            st.audio(st.session_state.edit_dialog_audio, format="audio/mp3")
+
+    edit_prompt = st.text_area("Agent Prompt *", value=agent.get('prompt', ''), height=200, key="dialog_prompt")
+    edit_vm = st.text_area("Voicemail Message", value=agent.get('vm_message', '') or '', height=100, key="dialog_vm")
+
+    btn_col1, btn_col2 = st.columns(2)
+
+    with btn_col1:
+        if st.button("Save Changes", type="primary", use_container_width=True):
+            if edit_name and edit_prompt:
+                db.update_agent(
+                    agent_id,
+                    name=edit_name,
+                    prompt=edit_prompt,
+                    voice_model=edit_voice,
+                    speed=edit_speed,
+                    pitch=edit_pitch,
+                    temperature=edit_temp,
+                    interrupt_sensitivity=edit_interrupt,
+                    vm_message=edit_vm if edit_vm else None
+                )
+                st.session_state.editing_agent_id = None
+                # Clear test audio
+                if 'edit_dialog_audio' in st.session_state:
+                    del st.session_state.edit_dialog_audio
+                st.rerun()
+            else:
+                st.error("Name and Prompt are required")
+
+    with btn_col2:
+        if st.button("Cancel", use_container_width=True):
+            st.session_state.editing_agent_id = None
+            # Clear test audio
+            if 'edit_dialog_audio' in st.session_state:
+                del st.session_state.edit_dialog_audio
+            st.rerun()
+
 
 # Tabs
 tab1, tab2 = st.tabs(["Agents List", "Create/Edit Agent"])
 
 # ==================== TAB 1: AGENTS LIST ====================
 with tab1:
+    # Show edit dialog if editing
+    if st.session_state.editing_agent_id:
+        edit_agent_dialog(st.session_state.editing_agent_id)
+
     st.markdown("### Configured AI Agents")
 
     # Get all agents
     agents = db.get_all_agents()
 
     if agents:
-        df = pd.DataFrame(agents)
-
         # Display statistics
-        st.metric("Total Agents", len(df))
-
-        # Display agents table
-        if len(df) > 0:
-            # Prepare display DataFrame
-            display_df = df.copy()
-
-            # Format created_at
-            if 'created_at' in display_df.columns:
-                display_df['created_at'] = pd.to_datetime(display_df['created_at'])
-                display_df['Created'] = display_df['created_at'].dt.strftime('%Y-%m-%d')
-            else:
-                display_df['Created'] = 'N/A'
-
-            # Select columns to display
-            display_columns = ['name', 'voice_model', 'temperature', 'speed', 'Created']
-            if all(col in display_df.columns for col in display_columns):
-                display_df_filtered = display_df[display_columns].copy()
-                display_df_filtered.columns = ['Name', 'Voice Model', 'Temperature', 'Speed', 'Created']
-
-                st.dataframe(
-                    display_df_filtered,
-                    use_container_width=True,
-                    hide_index=True,
-                    height=300
-                )
+        st.metric("Total Agents", len(agents))
 
         # Agent actions
         st.markdown("### Agent Actions")
@@ -257,7 +340,6 @@ with tab1:
                     selected_agent = next((a for a in agents if a['name'] == selected_agent_name), None)
                     if selected_agent:
                         st.session_state.editing_agent_id = selected_agent['id']
-                        st.session_state.show_create_form = True
                         st.rerun()
                 else:
                     st.warning("Please select an agent to edit")
@@ -280,7 +362,7 @@ with tab1:
         # Test agent
         st.markdown("### Test Agent")
 
-        test_col1, test_col2 = st.columns([2, 1])
+        test_col1, test_col2, test_col3 = st.columns([2, 2, 1])
 
         with test_col1:
             test_agent_name = st.selectbox(
@@ -290,24 +372,73 @@ with tab1:
             )
 
         with test_col2:
+            test_phone = st.text_input(
+                "Destination Phone Number",
+                value=st.session_state.get('test_phone_number', ''),
+                placeholder="e.g., 3057768712",
+                key="test_phone_input"
+            )
+            # Save to session state
+            st.session_state.test_phone_number = test_phone
+
+        with test_col3:
             st.write("")  # Spacer
             st.write("")  # Spacer
-            if st.button("Test Live Call", type="primary", use_container_width=True):
-                if test_agent_name != "-- Select --":
-                    st.info(f"""
-                    **Test Call Initiated**
-
-                    Agent: {test_agent_name}
-
-                    The bot will call your configured WebPhone extension.
-                    Answer the call to test the agent's voice and responses.
-
-                    *Note: This feature requires WebPhone and SIP configuration.*
-                    """)
-                    # TODO: Implement actual test call via WebPhone
-                    # This would integrate with the WebPhone/SIP manager to originate a test call
-                else:
+            if st.button("Test Call", type="primary", use_container_width=True):
+                if test_agent_name == "-- Select --":
                     st.warning("Please select an agent to test")
+                elif not test_phone or len(test_phone) < 10:
+                    st.warning("Please enter a valid phone number")
+                else:
+                    # Get the selected agent
+                    selected_agent = next((a for a in agents if a['name'] == test_agent_name), None)
+                    if selected_agent:
+                        try:
+                            # Import SignalWire manager
+                            from core.signalwire_manager import get_signalwire_manager
+
+                            # Format phone number to E.164
+                            formatted_phone = test_phone.strip()
+                            formatted_phone = formatted_phone.replace('-', '').replace(' ', '').replace('(', '').replace(')', '').replace('.', '')
+                            if not formatted_phone.startswith('+'):
+                                if formatted_phone.startswith('1') and len(formatted_phone) == 11:
+                                    formatted_phone = '+' + formatted_phone  # Already has country code
+                                else:
+                                    formatted_phone = '+1' + formatted_phone  # Add country code
+
+                            # Get SignalWire manager and originate call
+                            sw_manager = get_signalwire_manager()
+
+                            # Run async call in sync context
+                            import asyncio
+                            loop = asyncio.new_event_loop()
+                            asyncio.set_event_loop(loop)
+
+                            result = loop.run_until_complete(
+                                sw_manager.originate(
+                                    endpoint=formatted_phone,
+                                    variables={
+                                        'agent_id': selected_agent['id'],
+                                        'agent_name': selected_agent['name'],
+                                        'test_call': 'true'
+                                    }
+                                )
+                            )
+                            loop.close()
+
+                            st.success(f"""
+                            **Test Call Initiated!**
+
+                            - Agent: {test_agent_name}
+                            - Calling: {formatted_phone}
+                            - Call SID: {result.get('call_sid', 'N/A')}
+
+                            Answer your phone to test the agent.
+                            """)
+                        except Exception as e:
+                            st.error(f"Failed to initiate call: {str(e)}")
+                    else:
+                        st.error("Agent not found")
 
     else:
         st.info("No agents configured yet. Create your first agent in the 'Create/Edit Agent' tab.")
@@ -320,9 +451,21 @@ with tab2:
         agent_data = db.get_agent(st.session_state.editing_agent_id)
         st.markdown(f"### Edit Agent: {agent_data['name']}")
 
+        # Load agent data into session state drafts (only once when starting edit)
+        if f'loaded_agent_{st.session_state.editing_agent_id}' not in st.session_state:
+            st.session_state.agent_prompt_draft = agent_data.get('prompt', '') or ''
+            st.session_state.agent_vm_draft = agent_data.get('vm_message', '') or ''
+            st.session_state[f'loaded_agent_{st.session_state.editing_agent_id}'] = True
+
         # Cancel edit button
         if st.button("Back to Create New Agent"):
             st.session_state.editing_agent_id = None
+            st.session_state.agent_prompt_draft = ""
+            st.session_state.agent_vm_draft = ""
+            # Clear loaded flag
+            for key in list(st.session_state.keys()):
+                if key.startswith('loaded_agent_'):
+                    del st.session_state[key]
             st.rerun()
     else:
         st.markdown("### Create New Agent")
@@ -374,7 +517,7 @@ with tab2:
     st.markdown("---")
 
     # ========== AGENT FORM ==========
-    with st.form("agent_form", clear_on_submit=not bool(agent_data)):
+    with st.form("agent_form", clear_on_submit=False):
         st.markdown("#### Basic Information")
 
         agent_name = st.text_input(
@@ -389,17 +532,16 @@ with tab2:
         # Variable helper - show as info text instead of buttons (buttons can't be in forms)
         st.info("""
         **Available Variables** (copy and paste into your prompt):
-        `{{lead_name}}` - Lead's name | `{{lead_phone}}` - Lead's phone |
-        `{{campaign_name}}` - Campaign name | `{{current_time}}` - Current time
+        `{{first_name}}` - Lead's first name | `{{business_name}}` - Business name | `{{current_time}}` - Current time
         """)
 
-        # Prompt text area
+        # Prompt text area - use session state for persistence
         prompt_text = st.text_area(
             "Full Agent Prompt *",
-            value=agent_data['prompt'] if agent_data else "",
-            placeholder="""You are a friendly sales assistant calling on behalf of {{campaign_name}}.
+            value=st.session_state.agent_prompt_draft,
+            placeholder="""You are a friendly sales assistant calling on behalf of {{business_name}}.
 
-Your goal is to engage {{lead_name}} and schedule a follow-up appointment.
+Your goal is to engage {{first_name}} and schedule a follow-up appointment.
 
 Guidelines:
 - Be friendly and professional
@@ -407,11 +549,14 @@ Guidelines:
 - Handle objections gracefully
 - Keep the call under 3 minutes
 
-Remember: You're calling {{lead_name}} at {{lead_phone}}.
+Remember: You're calling {{first_name}} from {{business_name}}.
 The current time is {{current_time}}.""",
             height=300,
-            help="Write the full system prompt for this agent. Use {{variables}} for dynamic content."
+            help="Write the full system prompt for this agent. Use {{variables}} for dynamic content.",
+            key="prompt_textarea"
         )
+        # Update session state with current value
+        st.session_state.agent_prompt_draft = prompt_text
 
         st.markdown("#### Voice Settings")
 
@@ -457,17 +602,21 @@ The current time is {{current_time}}.""",
 
         st.markdown("#### Voicemail Message")
 
+        # Voicemail text area - use session state for persistence
         vm_message = st.text_area(
             "Custom Voicemail Message",
-            value=agent_data['vm_message'] if agent_data else "",
+            value=st.session_state.agent_vm_draft,
             placeholder="""Hi {{lead_name}}, this is calling from {{campaign_name}}.
 
 I wanted to reach out about an important opportunity. Please give us a call back at your earliest convenience.
 
 Thank you!""",
             height=150,
-            help="Message to leave if the call goes to voicemail. Leave empty to skip voicemail."
+            help="Message to leave if the call goes to voicemail. Leave empty to skip voicemail.",
+            key="vm_textarea"
         )
+        # Update session state with current value
+        st.session_state.agent_vm_draft = vm_message
 
         # Submit buttons
         st.markdown("---")
@@ -486,6 +635,12 @@ Thank you!""",
                 cancel = st.form_submit_button("Cancel", use_container_width=True)
                 if cancel:
                     st.session_state.editing_agent_id = None
+                    st.session_state.agent_prompt_draft = ""
+                    st.session_state.agent_vm_draft = ""
+                    # Clear loaded flags
+                    for key in list(st.session_state.keys()):
+                        if key.startswith('loaded_agent_'):
+                            del st.session_state[key]
                     st.rerun()
 
         if submitted:
@@ -512,6 +667,12 @@ Thank you!""",
                     if success:
                         st.success(f"Updated agent: {agent_name}")
                         st.session_state.editing_agent_id = None
+                        st.session_state.agent_prompt_draft = ""
+                        st.session_state.agent_vm_draft = ""
+                        # Clear loaded flags
+                        for key in list(st.session_state.keys()):
+                            if key.startswith('loaded_agent_'):
+                                del st.session_state[key]
                         st.rerun()
                     else:
                         st.error("Failed to update agent")
@@ -529,10 +690,12 @@ Thank you!""",
                     )
                     if agent_id:
                         st.success(f"Created agent: {agent_name}")
+                        st.session_state.agent_prompt_draft = ""
+                        st.session_state.agent_vm_draft = ""
                         st.rerun()
                     else:
                         st.error("Failed to create agent. Name might already exist.")
 
 # Footer
 st.markdown("---")
-st.caption("NeuralSync - AI Agent Management")
+st.caption("RingAI - AI Agent Management")

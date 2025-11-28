@@ -1,5 +1,5 @@
 """
-Authentication and session management utilities for NeuralSync.
+Authentication and session management utilities for RingAI.
 Provides login validation, password management, and Streamlit session helpers.
 """
 
@@ -15,7 +15,7 @@ class AuthManager:
     """Handles authentication and user session management."""
 
     CREDENTIALS_FILE = Path(__file__).parent.parent / "data" / "credentials.json"
-    DEFAULT_SECRET_PHRASE = "synergy-reset-2024"
+    DEFAULT_SECRET_PHRASE = "ringai-reset-2024"
 
     def __init__(self):
         """Initialize auth manager and ensure credentials file exists."""

@@ -1,5 +1,5 @@
 """
-Example usage of NeuralSync Bot
+Example usage of RingAI Bot
 Demonstrates integration patterns and async workflow
 """
 

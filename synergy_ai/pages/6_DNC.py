@@ -1,5 +1,5 @@
 """
-DNC (Do Not Call) List Management - NeuralSync
+DNC (Do Not Call) List Management - RingAI
 Manage Do Not Call list with import/export and manual entry.
 """
 
@@ -274,4 +274,4 @@ with tab3:
 
 # Footer
 st.markdown("---")
-st.caption("NeuralSync - DNC List Management")
+st.caption("RingAI - DNC List Management")

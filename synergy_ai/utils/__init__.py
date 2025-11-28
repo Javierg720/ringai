@@ -1,1 +1,1 @@
-# NeuralSync Utils Module
+# RingAI Utils Module

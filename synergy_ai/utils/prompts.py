@@ -1,5 +1,5 @@
 """
-AI agent prompt templates and variable substitution utilities for NeuralSync.
+AI agent prompt templates and variable substitution utilities for RingAI.
 Provides default prompts and dynamic variable rendering.
 """
 

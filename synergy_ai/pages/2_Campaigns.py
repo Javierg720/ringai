@@ -1,5 +1,5 @@
 """
-NeuralSync - Campaigns Management Page
+RingAI - Campaigns Management Page
 Manage dialing campaigns with bot assignment, lead selection, and real-time statistics.
 Features iOS 18.2 styling with translucent cards and blur effects.
 """
@@ -126,34 +126,35 @@ def render_campaigns_table():
                 st.metric("Calls", campaign['total_calls'])
 
             with col5:
-                st.markdown(f"**Answered**")
-                st.markdown(f"{answered_pct}")
+                st.metric("Answered", answered_pct)
 
             with col6:
-                # Control buttons
-                btn_col1, btn_col2, btn_col3, btn_col4 = st.columns(4)
+                # Control buttons - 2 rows of 2
+                btn_row1_col1, btn_row1_col2 = st.columns(2)
 
-                with btn_col1:
+                with btn_row1_col1:
                     if campaign['status'] == 'running' or campaign['status'] == 'active':
-                        if st.button("Pause", key=f"pause_{campaign_id}", help="Pause campaign"):
+                        if st.button("Pause", key=f"pause_{campaign_id}", help="Pause campaign", use_container_width=True):
                             db.update_campaign(campaign_id, status='paused')
                             st.rerun()
                     else:
-                        if st.button("Start", key=f"start_{campaign_id}", help="Start campaign"):
+                        if st.button("Start", key=f"start_{campaign_id}", help="Start campaign", use_container_width=True):
                             db.update_campaign(campaign_id, status='running')
                             st.rerun()
 
-                with btn_col2:
-                    if st.button("Stop", key=f"stop_{campaign_id}", help="Stop campaign"):
+                with btn_row1_col2:
+                    if st.button("Stop", key=f"stop_{campaign_id}", help="Stop campaign", use_container_width=True):
                         db.update_campaign(campaign_id, status='stopped')
                         st.rerun()
 
-                with btn_col3:
-                    if st.button("Edit", key=f"settings_{campaign_id}", help="Campaign settings"):
+                btn_row2_col1, btn_row2_col2 = st.columns(2)
+
+                with btn_row2_col1:
+                    if st.button("Edit", key=f"settings_{campaign_id}", help="Campaign settings", use_container_width=True):
                         st.session_state[f'edit_campaign_{campaign_id}'] = True
 
-                with btn_col4:
-                    if st.button("Delete", key=f"delete_{campaign_id}", help="Delete campaign"):
+                with btn_row2_col2:
+                    if st.button("Delete", key=f"delete_{campaign_id}", help="Delete campaign", use_container_width=True):
                         if st.session_state.get(f'confirm_delete_{campaign_id}'):
                             db.delete_campaign(campaign_id)
                             st.session_state[f'confirm_delete_{campaign_id}'] = False
@@ -282,20 +283,23 @@ def render_create_campaign_form():
             st.info("No unassigned leads available. Add leads first from the Leads page.")
             selected_leads = []
 
-        # Assign bots (multi-select)
+        # Select AI Agent for this campaign
         all_agents = db.get_all_agents()
+        selected_agent_id = None
 
         if all_agents:
-            bot_options = {agent['name']: agent['id'] for agent in all_agents}
-            selected_bots = st.multiselect(
-                "Assign Bots",
-                options=list(bot_options.keys()),
-                help="Select bots to assign to this campaign"
+            agent_options = {agent['name']: agent['id'] for agent in all_agents}
+            agent_names = ["Select an agent..."] + list(agent_options.keys())
+            selected_agent_name = st.selectbox(
+                "AI Agent *",
+                options=agent_names,
+                help="Select the AI agent that will handle calls for this campaign"
             )
-            bot_count = len(selected_bots) if selected_bots else 1
+            if selected_agent_name != "Select an agent...":
+                selected_agent_id = agent_options[selected_agent_name]
+            bot_count = 1  # Default to 1 bot
         else:
-            st.warning("No bots available. Create bots first from the Bots page.")
-            selected_bots = []
+            st.warning("No agents available. Create an agent first from the Agents page.")
             bot_count = 1
 
         # Dialing ratio slider
@@ -311,7 +315,7 @@ def render_create_campaign_form():
         # Caller ID
         caller_id = st.text_input(
             "Caller ID",
-            placeholder="e.g., NeuralSync <+1234567890>",
+            placeholder="e.g., RingAI <+1234567890>",
             help="Caller ID displayed to recipients"
         )
 
@@ -331,13 +335,16 @@ def render_create_campaign_form():
         if submitted:
             if not name:
                 st.error("Campaign name is required!")
+            elif not selected_agent_id:
+                st.error("Please select an AI agent for this campaign!")
             else:
                 try:
-                    # Create campaign
+                    # Create campaign with agent_id
                     campaign_id = db.create_campaign(
                         name=name,
                         bot_count=bot_count,
-                        ratio=ratio
+                        ratio=ratio,
+                        agent_id=selected_agent_id
                     )
 
                     if campaign_id:
@@ -346,11 +353,6 @@ def render_create_campaign_form():
                             lead_ids = [lead_options[lead_name] for lead_name in selected_leads]
                             for lead_id in lead_ids:
                                 db.update_lead(lead_id, campaign_id=campaign_id)
-
-                        # TODO: Assign bots to campaign (needs junction table)
-                        # if selected_bots:
-                        #     bot_ids = [bot_options[bot_name] for bot_name in selected_bots]
-                        #     # Store bot assignments in junction table
 
                         st.success(f"Campaign '{name}' created successfully!")
                         st.session_state['show_create_form'] = False
@@ -467,7 +469,7 @@ def main():
                 border-radius: 20px;
                 padding: 0.5rem 1rem;
                 font-size: 0.875rem;
-                color: var(--ios-text-secondary);
+                color: rgba(255, 255, 255, 0.9);
                 z-index: 1000;
             }
             .auto-refresh-indicator .status-dot-green {

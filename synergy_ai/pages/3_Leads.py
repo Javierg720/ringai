@@ -1,5 +1,5 @@
 """
-NeuralSync - Leads Management Page
+RingAI - Leads Management Page
 Comprehensive lead management with CSV import, manual entry, and call actions.
 """
 
@@ -11,7 +11,6 @@ import io
 import re
 
 from utils.storage import get_db
-from core.sip_manager import get_sip_manager
 from utils.styling import apply_ios_styling, render_sidebar
 
 
@@ -157,41 +156,36 @@ def get_campaign_name(campaign_id: Optional[int]) -> str:
 
 
 async def initiate_call(phone: str, lead_id: int):
-    """Initiate immediate call to lead.
+    """Initiate immediate call to lead via SignalWire.
 
     Args:
         phone: Phone number to call
         lead_id: Lead ID for tracking
     """
     try:
-        sip = get_sip_manager()
-
-        # Get default bot endpoint from settings
+        from core.signalwire_manager import get_signalwire_manager
+        manager = get_signalwire_manager()
         db = get_db()
-        bot_endpoint = db.get_setting('default_bot_endpoint', 'bot1')
 
-        # Originate call
-        result = await sip.originate(
-            endpoint=bot_endpoint,
-            exten=phone,
-            context='synergy-bot',
-            caller_id=phone,
+        # Originate call via SignalWire
+        result = await manager.originate(
+            endpoint=phone,
             variables={
                 'LEAD_ID': str(lead_id),
                 'CALL_TYPE': 'manual'
             }
         )
 
-        if result.get('Response') == 'Success':
+        if result.get('success') or result.get('call_sid'):
             # Update lead attempts and last called
             db.update_lead(
                 lead_id,
                 attempts=(db.get_lead(lead_id)['attempts'] or 0) + 1,
                 last_called=datetime.now().isoformat()
             )
-            return True, "Call initiated successfully"
+            return True, f"Call initiated: {result.get('call_sid', 'Unknown')}"
         else:
-            return False, result.get('Message', 'Unknown error')
+            return False, result.get('error', 'Unknown error')
 
     except Exception as e:
         return False, str(e)
@@ -209,8 +203,13 @@ if 'leads_page' not in st.session_state:
         'filter_campaign': None,
         'filter_status': None,
         'sort_column': 'created_at',
-        'sort_ascending': False
+        'sort_ascending': False,
+        'current_page': 1,
+        'selected_agent_id': None  # Agent to use for manual calls
     }
+
+# Pagination settings
+LEADS_PER_PAGE = 300
 
 
 # ==================== MAIN PAGE ====================
@@ -225,11 +224,69 @@ db = get_db()
 tab1, tab2, tab3 = st.tabs(["All Leads", "Import CSV", "Add Lead"])
 
 
+# ==================== EDIT LEAD DIALOG ====================
+
+@st.dialog("Edit Lead")
+def edit_lead_dialog(lead_id):
+    lead_to_edit = db.get_lead(lead_id)
+    if not lead_to_edit:
+        st.error("Lead not found")
+        return
+
+    edit_col1, edit_col2 = st.columns(2)
+
+    with edit_col1:
+        edit_phone = st.text_input("Phone *", value=lead_to_edit['phone'] or "")
+        edit_name = st.text_input("Name", value=lead_to_edit['name'] or "")
+        edit_email = st.text_input("Email", value=lead_to_edit['email'] or "")
+        edit_company = st.text_input("Company", value=lead_to_edit.get('company') or "")
+
+    with edit_col2:
+        edit_status = st.selectbox(
+            "Status",
+            options=["new", "contacted", "answered", "voicemail", "no_answer", "converted", "dnc"],
+            index=["new", "contacted", "answered", "voicemail", "no_answer", "converted", "dnc"].index(lead_to_edit['status'] or "new")
+        )
+        edit_city = st.text_input("City", value=lead_to_edit.get('city') or "")
+        edit_state = st.text_input("State", value=lead_to_edit.get('state') or "")
+        edit_zip = st.text_input("ZIP", value=lead_to_edit.get('zip') or "")
+
+    btn_col1, btn_col2 = st.columns(2)
+
+    with btn_col1:
+        if st.button("Save", type="primary", use_container_width=True):
+            if edit_phone:
+                db.update_lead(
+                    lead_id,
+                    phone=normalize_phone(edit_phone),
+                    name=edit_name if edit_name else None,
+                    email=edit_email if edit_email else None,
+                    company=edit_company if edit_company else None,
+                    status=edit_status,
+                    city=edit_city if edit_city else None,
+                    state=edit_state if edit_state else None,
+                    zip_code=edit_zip if edit_zip else None
+                )
+                st.session_state.editing_lead_id = None
+                st.rerun()
+            else:
+                st.error("Phone number is required")
+
+    with btn_col2:
+        if st.button("Cancel", use_container_width=True):
+            st.session_state.editing_lead_id = None
+            st.rerun()
+
+
 # ==================== TAB 1: ALL LEADS ====================
 
 with tab1:
-    # Filters and search
-    col1, col2, col3, col4 = st.columns([3, 2, 2, 2])
+    # Show edit dialog if editing
+    if 'editing_lead_id' in st.session_state and st.session_state.editing_lead_id:
+        edit_lead_dialog(st.session_state.editing_lead_id)
+
+    # Filters row 1
+    col1, col2, col3, col4, col5 = st.columns([3, 2, 2, 1.5, 1.5])
 
     with col1:
         search_query = st.text_input(
@@ -258,8 +315,42 @@ with tab1:
         )
 
     with col4:
-        st.markdown("&nbsp;")  # Spacing
+        attempts_options = ["All Attempts", "0 (Never called)", "1+", "2+", "3+", "5+"]
+        attempts_filter = st.selectbox(
+            "Attempts",
+            options=attempts_options,
+            key="attempts_filter"
+        )
+
+    with col5:
+        st.markdown("&nbsp;")
         refresh_btn = st.button("Refresh", use_container_width=True)
+
+    # Agent selector for manual calls
+    agents = db.get_all_agents()
+    if agents:
+        agent_col1, agent_col2 = st.columns([2, 10])
+        with agent_col1:
+            agent_options = {agent['name']: agent['id'] for agent in agents}
+            agent_names = list(agent_options.keys())
+
+            # Get current selection index
+            current_agent_id = st.session_state.leads_page.get('selected_agent_id')
+            default_idx = 0
+            if current_agent_id:
+                for i, agent in enumerate(agents):
+                    if agent['id'] == current_agent_id:
+                        default_idx = i
+                        break
+
+            selected_agent_name = st.selectbox(
+                "Agent for Calls",
+                options=agent_names,
+                index=default_idx,
+                key="agent_selector",
+                help="Select which AI agent to use when making manual calls"
+            )
+            st.session_state.leads_page['selected_agent_id'] = agent_options[selected_agent_name]
 
     # Bulk actions bar
     st.markdown("---")
@@ -318,6 +409,19 @@ with tab1:
     if status_filter != "All Status":
         filtered_leads = [l for l in filtered_leads if l['status'] == status_filter]
 
+    # Attempts filter
+    if attempts_filter != "All Attempts":
+        if attempts_filter == "0 (Never called)":
+            filtered_leads = [l for l in filtered_leads if (l['attempts'] or 0) == 0]
+        elif attempts_filter == "1+":
+            filtered_leads = [l for l in filtered_leads if (l['attempts'] or 0) >= 1]
+        elif attempts_filter == "2+":
+            filtered_leads = [l for l in filtered_leads if (l['attempts'] or 0) >= 2]
+        elif attempts_filter == "3+":
+            filtered_leads = [l for l in filtered_leads if (l['attempts'] or 0) >= 3]
+        elif attempts_filter == "5+":
+            filtered_leads = [l for l in filtered_leads if (l['attempts'] or 0) >= 5]
+
     # Search filter
     if search_query:
         search_lower = search_query.lower()
@@ -328,11 +432,71 @@ with tab1:
                (l['email'] and search_lower in l['email'].lower())
         ]
 
-    # Display leads count
-    st.markdown(f"**{len(filtered_leads)} leads** found")
+    # Pagination calculations
+    total_leads = len(filtered_leads)
+    total_pages = max(1, (total_leads + LEADS_PER_PAGE - 1) // LEADS_PER_PAGE)
+
+    # Initialize current_page if not exists (for existing sessions)
+    if 'current_page' not in st.session_state.leads_page:
+        st.session_state.leads_page['current_page'] = 1
+
+    # Ensure current page is valid
+    if st.session_state.leads_page['current_page'] > total_pages:
+        st.session_state.leads_page['current_page'] = 1
+
+    current_page = st.session_state.leads_page['current_page']
+    start_idx = (current_page - 1) * LEADS_PER_PAGE
+    end_idx = min(start_idx + LEADS_PER_PAGE, total_leads)
+
+    # Get leads for current page
+    page_leads = filtered_leads[start_idx:end_idx]
+
+    # Display leads count and pagination info
+    if total_leads > 0:
+        st.markdown(f"**{total_leads} leads** found — Showing {start_idx + 1}-{end_idx} (Page {current_page} of {total_pages})")
+    else:
+        st.markdown(f"**0 leads** found")
+
+    # Pagination controls
+    if total_pages > 1:
+        page_col1, page_col2, page_col3, page_col4, page_col5 = st.columns([1, 1, 2, 1, 1])
+
+        with page_col1:
+            if st.button("⏮ First", use_container_width=True, disabled=(current_page == 1)):
+                st.session_state.leads_page['current_page'] = 1
+                st.rerun()
+
+        with page_col2:
+            if st.button("◀ Prev", use_container_width=True, disabled=(current_page == 1)):
+                st.session_state.leads_page['current_page'] = current_page - 1
+                st.rerun()
+
+        with page_col3:
+            # Page number input
+            new_page = st.number_input(
+                "Page",
+                min_value=1,
+                max_value=total_pages,
+                value=current_page,
+                key="page_input",
+                label_visibility="collapsed"
+            )
+            if new_page != current_page:
+                st.session_state.leads_page['current_page'] = new_page
+                st.rerun()
+
+        with page_col4:
+            if st.button("Next ▶", use_container_width=True, disabled=(current_page == total_pages)):
+                st.session_state.leads_page['current_page'] = current_page + 1
+                st.rerun()
+
+        with page_col5:
+            if st.button("Last ⏭", use_container_width=True, disabled=(current_page == total_pages)):
+                st.session_state.leads_page['current_page'] = total_pages
+                st.rerun()
 
     # Display leads table
-    if filtered_leads:
+    if page_leads:
         # Table header
         header_cols = st.columns([0.5, 2, 2, 2, 1.5, 1, 1, 1.5, 2])
         headers = ["☑", "Phone", "Name", "Email", "Campaign", "Status", "Attempts", "Last Called", "Actions"]
@@ -342,12 +506,12 @@ with tab1:
 
         st.markdown("---")
 
-        # Select all functionality
+        # Select all functionality (only selects current page)
         if select_all:
-            st.session_state.leads_page['selected_leads'] = [l['id'] for l in filtered_leads]
+            st.session_state.leads_page['selected_leads'] = [l['id'] for l in page_leads]
 
-        # Table rows
-        for lead in filtered_leads:
+        # Table rows (paginated)
+        for lead in page_leads:
             row_cols = st.columns([0.5, 2, 2, 2, 1.5, 1, 1, 1.5, 2])
 
             with row_cols[0]:
@@ -390,23 +554,62 @@ with tab1:
                 with action_col1:
                     if st.button("Call", key=f"call_{lead['id']}", use_container_width=True):
                         with st.spinner("Initiating call..."):
-                            # Note: This would need to be async in production
-                            # For now, we'll show a placeholder
-                            st.info(f"Call initiated to {lead['phone']}")
-                            db.update_lead(
-                                lead['id'],
-                                attempts=(lead['attempts'] or 0) + 1,
-                                last_called=datetime.now().isoformat()
-                            )
-                            st.rerun()
+                            try:
+                                # Import SignalWire manager
+                                from core.signalwire_manager import get_signalwire_manager
+                                import asyncio
+
+                                # Format phone number to E.164
+                                phone = lead['phone'].strip()
+                                phone = phone.replace('-', '').replace(' ', '').replace('(', '').replace(')', '').replace('.', '')
+                                if not phone.startswith('+'):
+                                    if phone.startswith('1') and len(phone) == 11:
+                                        phone = '+' + phone  # Already has country code
+                                    else:
+                                        phone = '+1' + phone  # Add country code
+
+                                # Get SignalWire manager and originate call
+                                sw_manager = get_signalwire_manager()
+
+                                # Run async call in sync context
+                                loop = asyncio.new_event_loop()
+                                asyncio.set_event_loop(loop)
+
+                                # Get selected agent_id for the call
+                                agent_id = st.session_state.leads_page.get('selected_agent_id')
+
+                                result = loop.run_until_complete(
+                                    sw_manager.originate(
+                                        endpoint=phone,
+                                        variables={
+                                            'lead_id': lead['id'],
+                                            'lead_name': lead.get('name', lead.get('first_name', '')),
+                                            'agent_id': str(agent_id) if agent_id else '',
+                                            'manual_call': 'true'
+                                        }
+                                    )
+                                )
+                                loop.close()
+
+                                # Update lead record
+                                db.update_lead(
+                                    lead['id'],
+                                    attempts=(lead['attempts'] or 0) + 1,
+                                    last_called=datetime.now().isoformat()
+                                )
+
+                                st.success(f"Call initiated to {phone} (SID: {result.get('call_sid', 'N/A')[:8]}...)")
+                                st.rerun()
+
+                            except Exception as e:
+                                st.error(f"Failed to call: {str(e)}")
 
                 with action_col2:
-                    if st.button("X", key=f"delete_{lead['id']}", use_container_width=True):
-                        db.delete_lead(lead['id'])
-                        st.success(f"Deleted lead {lead['phone']}")
+                    if st.button("Edit", key=f"edit_{lead['id']}", use_container_width=True):
+                        st.session_state.editing_lead_id = lead['id']
                         st.rerun()
 
-            st.markdown("---")
+            st.markdown("<hr style='margin: 0.25rem 0; border-color: rgba(255,255,255,0.06);'>", unsafe_allow_html=True)
     else:
         st.info("No leads found. Import a CSV or add leads manually.")
 
@@ -741,8 +944,8 @@ with tab3:
 st.markdown("---")
 st.markdown(
     """
-    <div style='text-align: center; color: rgba(255, 255, 255, 0.4); font-size: 0.875rem;'>
-        NeuralSync Lead Management • Built with Streamlit
+    <div style='text-align: center; color: rgba(255, 255, 255, 0.8); font-size: 0.875rem;'>
+        RingAI Lead Management • Built with Streamlit
     </div>
     """,
     unsafe_allow_html=True

@@ -1,13 +1,13 @@
 """
-NeuralSync - Compliance Integration Example
-Shows how to integrate ComplianceChecker with SIPManager for production calls.
+RingAI - Compliance Integration Example
+Shows how to integrate ComplianceChecker with SignalWire for production calls.
 """
 
 import asyncio
 import logging
 from typing import Optional
-from synergy_ai.core.compliance import get_compliance_checker
-from synergy_ai.core.sip_manager import get_sip_manager
+from ringai_ai.core.compliance import get_compliance_checker
+from ringai_ai.core.signalwire_manager import get_signalwire_manager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,12 +20,12 @@ log = logging.getLogger(__name__)
 class ComplianceAwareDialer:
     """
     Production dialer with built-in compliance checking.
-    Integrates ComplianceChecker with SIPManager for safe outbound calling.
+    Integrates ComplianceChecker with SignalWire for safe outbound calling.
     """
 
     def __init__(self):
         self.compliance = get_compliance_checker()
-        self.sip_manager = get_sip_manager()
+        self.signalwire = get_signalwire_manager()
         self.active_calls = {}
 
     async def make_compliant_call(
@@ -33,7 +33,7 @@ class ComplianceAwareDialer:
         phone: str,
         endpoint: str,
         exten: str,
-        context: str = "synergy-bot",
+        context: str = "ringai-bot",
         call_id: Optional[str] = None
     ) -> tuple[bool, str, Optional[dict]]:
         """
@@ -74,27 +74,25 @@ class ComplianceAwareDialer:
         log.info(f"Compliance check passed for {phone}, originating call...")
 
         try:
-            response = await self.sip_manager.originate(
-                endpoint=endpoint,
-                exten=exten,
-                context=context,
-                caller_id=phone,
+            response = await self.signalwire.originate(
+                endpoint=phone,
                 variables={
                     "CALL_ID": call_id,
                     "COMPLIANCE_CHECKED": "true"
                 }
             )
 
-            if response.get("Response") == "Success":
+            if response.get("success") or response.get("call_sid"):
                 self.active_calls[call_id] = {
                     "phone": phone,
+                    "call_sid": response.get("call_sid"),
                     "started_at": asyncio.get_event_loop().time()
                 }
                 log.info(f"Call originated successfully to {phone}")
                 return True, "Call originated", response
             else:
                 log.error(f"Call origination failed: {response}")
-                return False, f"SIP error: {response.get('Message', 'Unknown')}", response
+                return False, f"SignalWire error: {response.get('error', 'Unknown')}", response
 
         except Exception as e:
             log.error(f"Exception during call origination: {e}")
@@ -142,8 +140,11 @@ class ComplianceAwareDialer:
 
             # Hangup the call
             log.info(f"Terminating call {call_id} due to opt-out")
-            # You would get the channel ID from your call tracking system
-            # await self.sip_manager.hangup(channel_id)
+            # Hangup via SignalWire using call_sid
+            if call_id in self.active_calls:
+                call_sid = self.active_calls[call_id].get("call_sid")
+                if call_sid:
+                    await self.signalwire.hangup(call_sid)
 
     def end_call(self, call_id: str):
         """Mark call as ended"""
@@ -183,7 +184,7 @@ async def example_campaign_dialer():
             phone=contact["phone"],
             endpoint="bot-trunk",
             exten=contact["phone"],
-            context="synergy-bot"
+            context="ringai-bot"
         )
 
         if success:
@@ -272,7 +273,7 @@ async def example_schedule_aware_dialer():
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("NeuralSync - Compliance Integration Examples")
+    print("RingAI - Compliance Integration Examples")
     print("=" * 70)
 
     # Run async examples

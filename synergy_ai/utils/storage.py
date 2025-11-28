@@ -1,5 +1,5 @@
 """
-Database storage management for NeuralSync.
+Database storage management for RingAI.
 Provides SQLite database operations and CRUD methods for all tables.
 """
 
@@ -12,9 +12,9 @@ import json
 
 
 class DatabaseManager:
-    """Manages SQLite database operations for NeuralSync."""
+    """Manages SQLite database operations for RingAI."""
 
-    DB_PATH = Path(__file__).parent.parent / "data" / "synergy.db"
+    DB_PATH = Path(__file__).parent.parent / "data" / "ringai.db"
 
     def __init__(self):
         """Initialize database manager and ensure database exists."""
@@ -110,12 +110,20 @@ class DatabaseManager:
                     status TEXT DEFAULT 'paused',
                     bot_count INTEGER DEFAULT 1,
                     ratio REAL DEFAULT 1.0,
+                    agent_id INTEGER,
                     total_calls INTEGER DEFAULT 0,
                     answered INTEGER DEFAULT 0,
                     converted INTEGER DEFAULT 0,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (agent_id) REFERENCES agents(id)
                 )
             """)
+
+            # Add agent_id column to campaigns if it doesn't exist
+            try:
+                cursor.execute("ALTER TABLE campaigns ADD COLUMN agent_id INTEGER REFERENCES agents(id)")
+            except sqlite3.OperationalError:
+                pass
 
             # Call history table
             cursor.execute("""
@@ -319,13 +327,14 @@ class DatabaseManager:
 
     # ==================== CAMPAIGNS CRUD ====================
 
-    def create_campaign(self, name: str, bot_count: int = 1, ratio: float = 1.0) -> Optional[int]:
+    def create_campaign(self, name: str, bot_count: int = 1, ratio: float = 1.0, agent_id: Optional[int] = None) -> Optional[int]:
         """Create a new campaign.
 
         Args:
             name: Campaign name (unique)
             bot_count: Number of bots to use
             ratio: Bot-to-lead ratio
+            agent_id: ID of agent to use for this campaign
 
         Returns:
             Campaign ID if successful, None otherwise
@@ -334,9 +343,9 @@ class DatabaseManager:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
-                    INSERT INTO campaigns (name, bot_count, ratio)
-                    VALUES (?, ?, ?)
-                """, (name, bot_count, ratio))
+                    INSERT INTO campaigns (name, bot_count, ratio, agent_id)
+                    VALUES (?, ?, ?, ?)
+                """, (name, bot_count, ratio, agent_id))
                 return cursor.lastrowid
         except sqlite3.IntegrityError:
             return None

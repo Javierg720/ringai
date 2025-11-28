@@ -1,11 +1,15 @@
 """
-NeuralSync - Bot Core
+RingAI - Bot Core
 Single-call async bot with Groq LLM, Deepgram STT, and Piper TTS
 Target: <500ms round-trip latency
 """
 
 import asyncio
+import audioop
 import logging
+import numpy as np
+from scipy.signal import resample_poly
+from math import gcd
 import json
 import time
 import wave
@@ -71,6 +75,8 @@ class CallMetrics:
 
     def update_avg(self, current_avg: float, new_value: float, count: int) -> float:
         """Update running average"""
+        if count <= 0:
+            return new_value
         return (current_avg * (count - 1) + new_value) / count
 
 
@@ -79,9 +85,9 @@ class Bot:
     Production-grade AI phone bot handling single conversation
 
     Features:
-    - Groq LLM (llama-3.1-70b-instant) for natural conversation
+    - Groq LLM (llama-3.1-70b-versatile) for natural conversation
     - Deepgram Nova-2 streaming STT
-    - Piper TTS with onnxruntime (180-280ms target)
+    - Piper TTS with CUDA acceleration (140-180ms target)
     - State machine with interrupt handling
     - Auto-disposition via LLM at call end
     - <500ms total round-trip latency target
@@ -138,6 +144,12 @@ class Bot:
         self.audio_buffer = asyncio.Queue()
         self.is_speaking = False
         self.speech_interrupted = False
+        self.speaking_start_time: float = 0.0  # When bot started speaking (for interrupt grace period)
+        self.interrupt_grace_period: float = 1.5  # Seconds to ignore interrupts after bot starts speaking (echo protection)
+
+        # Call type - "human" or "voicemail" - controls if SMS can be sent
+        # Set by media_stream.py based on AMD detection result
+        self.call_type: str = "human"  # Default to human, voicemails never reach bot anyway
 
         # Metrics
         self.metrics = CallMetrics()
@@ -146,9 +158,13 @@ class Bot:
         self.stt_task: Optional[asyncio.Task] = None
         self.processing_task: Optional[asyncio.Task] = None
 
+        # Event loop reference for thread-safe callbacks
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
         # Configuration
-        self.sample_rate = 8000  # SIP/telephony standard
-        self.vad_silence_ms = 800  # Voice activity detection silence threshold
+        self.sample_rate = 8000  # Output sample rate for SignalWire (SIP/telephony standard)
+        self.input_sample_rate = 16000  # Input sample rate from resampled 8kHz→16kHz for better STT quality
+        self.vad_silence_ms = 600  # Voice activity detection silence threshold (faster endpointing)
         self.interrupt_threshold_ms = 300  # Interrupt detection threshold
 
         log.info(f"Bot {bot_id} initialized")
@@ -161,7 +177,7 @@ brief (1-3 sentences) as this is a phone call. Listen carefully and ask clarifyi
 questions when needed. Your goal is to help the caller efficiently."""
 
     def _init_piper(self):
-        """Initialize Piper TTS voice"""
+        """Initialize Piper TTS voice with CUDA acceleration if available"""
         try:
             if PiperVoice is None:
                 log.warning("Piper not available, TTS will be disabled")
@@ -171,11 +187,20 @@ questions when needed. Your goal is to help the caller efficiently."""
                 log.error(f"Piper model not found: {self.piper_model_path}")
                 return
 
-            self.piper_voice = PiperVoice.load(
-                str(self.piper_model_path),
-                use_cuda=False  # Use CPU with onnxruntime for consistency
-            )
-            log.info(f"Piper TTS loaded: {self.piper_model_path}")
+            # Try CUDA first (GTX 1650+), fallback to CPU
+            try:
+                self.piper_voice = PiperVoice.load(
+                    str(self.piper_model_path),
+                    use_cuda=True  # ~140ms TTS with CUDA vs ~280ms CPU
+                )
+                log.info(f"Piper TTS loaded (CUDA): {self.piper_model_path}")
+            except Exception as cuda_err:
+                log.warning(f"CUDA not available ({cuda_err}), falling back to CPU")
+                self.piper_voice = PiperVoice.load(
+                    str(self.piper_model_path),
+                    use_cuda=False
+                )
+                log.info(f"Piper TTS loaded (CPU): {self.piper_model_path}")
         except Exception as e:
             log.error(f"Failed to initialize Piper: {e}")
 
@@ -230,14 +255,18 @@ questions when needed. Your goal is to help the caller efficiently."""
     async def _start_stt_stream(self):
         """Initialize Deepgram streaming STT"""
         try:
+            # Store event loop reference for thread-safe callbacks
+            self._loop = asyncio.get_running_loop()
+
             options = LiveOptions(
                 model="nova-2",
                 language="en-US",
                 encoding="linear16",
-                sample_rate=self.sample_rate,
+                sample_rate=self.input_sample_rate,  # 16kHz for better STT quality
                 channels=1,
                 interim_results=True,
-                endpointing=self.vad_silence_ms,
+                endpointing=self.vad_silence_ms,  # 600ms for faster response
+                utterance_end_ms=800,  # Faster utterance detection
                 vad_events=True,
                 punctuate=True,
                 smart_format=True,
@@ -259,8 +288,8 @@ questions when needed. Your goal is to help the caller efficiently."""
                 self._on_deepgram_error
             )
 
-            # Start connection
-            if not await self.deepgram_connection.start(options):
+            # Start connection (sync method in v3 SDK)
+            if not self.deepgram_connection.start(options):
                 raise Exception("Failed to start Deepgram connection")
 
             # Start audio streaming task
@@ -294,11 +323,19 @@ questions when needed. Your goal is to help the caller efficiently."""
     def _on_speech_started(self, *args, **kwargs):
         """Handle speech start event (interrupt detection)"""
         if self.is_speaking:
+            # Check if we're still in the grace period (echo protection)
+            time_since_speaking_started = time.time() - self.speaking_start_time
+            if time_since_speaking_started < self.interrupt_grace_period:
+                log.debug(f"Bot {self.bot_id} ignoring potential echo (grace period: {time_since_speaking_started:.2f}s < {self.interrupt_grace_period}s)")
+                return
+
             # Human started speaking while bot is talking - interrupt!
             self.speech_interrupted = True
             self.metrics.interruptions += 1
             log.info(f"Bot {self.bot_id} interrupted by human speech")
-            asyncio.create_task(self._handle_interrupt())
+            # Use thread-safe async call (Deepgram callbacks run in different thread)
+            if self._loop:
+                asyncio.run_coroutine_threadsafe(self._handle_interrupt(), self._loop)
 
     async def _handle_interrupt(self):
         """Handle speech interruption"""
@@ -339,8 +376,10 @@ questions when needed. Your goal is to help the caller efficiently."""
                 # Update metrics
                 self.metrics.total_turns += 1
 
-                # Process the transcript asynchronously
-                asyncio.create_task(self._process_human_input(transcript))
+                # Process the transcript asynchronously (thread-safe)
+                # Deepgram callbacks run in a different thread, so use run_coroutine_threadsafe
+                if self._loop:
+                    asyncio.run_coroutine_threadsafe(self._process_human_input(transcript), self._loop)
             else:
                 # Interim result - could be used for faster interrupt detection
                 log.debug(f"STT (interim): {transcript}")
@@ -362,7 +401,7 @@ questions when needed. Your goal is to help the caller efficiently."""
             ]
 
             response = await self.groq.chat.completions.create(
-                model="llama-3.1-70b-instant",
+                model="llama-3.1-70b-versatile",
                 messages=messages,
                 temperature=0.7,
                 max_tokens=100
@@ -401,7 +440,7 @@ questions when needed. Your goal is to help the caller efficiently."""
 
             # Generate response
             response = await self.groq.chat.completions.create(
-                model="llama-3.1-70b-instant",
+                model="llama-3.1-70b-versatile",
                 messages=messages,
                 temperature=0.7,
                 max_tokens=150,
@@ -471,6 +510,8 @@ questions when needed. Your goal is to help the caller efficiently."""
 
             # Stream audio to output
             if self.on_audio_output and audio_data:
+                # Set speaking start time for echo protection grace period
+                self.speaking_start_time = time.time()
                 await self._stream_audio_output(audio_data)
 
         except Exception as e:
@@ -509,30 +550,140 @@ questions when needed. Your goal is to help the caller efficiently."""
     def _piper_synthesize(self, text: str) -> bytes:
         """
         Synchronous Piper synthesis (run in executor)
+        Synthesizes at Piper's native rate (22050 Hz) and resamples to 8kHz
+        Uses scipy resample_poly for proper anti-aliasing to avoid static/muffled audio
         """
-        audio_stream = io.BytesIO()
+        from piper.config import SynthesisConfig
+        from scipy.signal import butter, filtfilt
 
-        # Synthesize with Piper
-        with wave.open(audio_stream, "wb") as wav_file:
-            wav_file.setnchannels(1)
-            wav_file.setsampwidth(2)  # 16-bit
-            wav_file.setframerate(self.sample_rate)
+        # Piper uses 22050 Hz sample rate natively
+        piper_sample_rate = 22050
 
-            # Piper generates audio chunks
-            self.piper_voice.synthesize(text, wav_file)
+        # Create synthesis config with ZERO noise for crystal clear phone audio
+        # Default noise_scale=0.667 causes static on telephony
+        syn_config = SynthesisConfig(
+            noise_scale=0.0,        # Zero noise = clean, deterministic audio
+            length_scale=1.0,       # Normal speed
+            noise_w_scale=0.0,      # Zero variation for consistent audio
+        )
 
-        # Extract raw PCM (skip WAV header)
-        audio_stream.seek(44)  # Skip WAV header (44 bytes)
-        return audio_stream.read()
+        # Collect raw PCM from synthesize generator
+        pcm_chunks = []
+        for audio_chunk in self.piper_voice.synthesize(text, syn_config=syn_config):
+            # audio_int16_bytes is a property that returns 16-bit PCM
+            pcm_chunks.append(audio_chunk.audio_int16_bytes)
+
+        if not pcm_chunks:
+            log.warning("Piper produced no audio")
+            return b''
+
+        pcm_22050 = b''.join(pcm_chunks)
+
+        # Convert to float32 BEFORE resampling to prevent integer overflow artifacts
+        audio_array = np.frombuffer(pcm_22050, dtype=np.int16).astype(np.float32)
+
+        # Normalize to -1.0 to 1.0 range
+        audio_normalized = audio_array / 32768.0
+
+        # Apply low-pass filter at 3800 Hz (below 4kHz Nyquist for 8kHz output)
+        # This prevents aliasing artifacts that cause static
+        nyquist = piper_sample_rate / 2.0
+        cutoff = 3800.0 / nyquist
+        b, a = butter(4, cutoff, btype='low', analog=False)
+        audio_filtered = filtfilt(b, a, audio_normalized)
+
+        # Calculate resampling factors using GCD for efficiency
+        # 22050 -> 8000: gcd(22050, 8000) = 50
+        # up = 8000/50 = 160, down = 22050/50 = 441
+        divisor = gcd(piper_sample_rate, self.sample_rate)
+        up = self.sample_rate // divisor  # 160
+        down = piper_sample_rate // divisor  # 441
+
+        # Resample with anti-aliasing filter and better padding
+        resampled = resample_poly(audio_filtered, up, down, padtype='line')
+
+        # Apply headroom limiting to prevent clipping in mulaw conversion
+        peak = np.abs(resampled).max()
+        if peak > 0.95:
+            resampled = resampled * (0.95 / peak)
+
+        # Convert back to int16 with proper scaling
+        resampled_int16 = np.clip(resampled * 32768.0, -32768, 32767).astype(np.int16)
+        pcm_8000 = resampled_int16.tobytes()
+
+        # Apply volume normalization for consistent telephone output levels
+        # Target -3dB (0.707 of max) for clean mulaw encoding without clipping
+        pcm_8000 = self._normalize_volume(pcm_8000, target_db=-3.0)
+
+        # Add 100ms silence padding at end to prevent cutoff on SignalWire
+        # 100ms at 8kHz = 800 samples * 2 bytes = 1600 bytes of zeros
+        silence_padding = b'\x00' * 1600
+        pcm_8000 = pcm_8000 + silence_padding
+
+        return pcm_8000
+
+    def _normalize_volume(self, pcm_data: bytes, target_db: float = -3.0) -> bytes:
+        """
+        Normalize audio volume to consistent level using audioop.
+
+        Uses RMS-based normalization for perceived loudness consistency.
+        Target -3dB provides headroom for mulaw encoding.
+
+        Args:
+            pcm_data: Raw PCM audio bytes (16-bit signed)
+            target_db: Target volume in dB relative to max (default: -3.0)
+
+        Returns:
+            Volume-normalized PCM bytes
+        """
+        import math
+
+        if not pcm_data or len(pcm_data) < 4:
+            return pcm_data
+
+        try:
+            # Get RMS (root mean square) level - better than peak for perceived loudness
+            rms = audioop.rms(pcm_data, 2)
+
+            if rms == 0:
+                return pcm_data  # Silent audio, nothing to normalize
+
+            # Convert target dB to linear multiplier (relative to max int16)
+            # -3dB = 0.707, -6dB = 0.5, etc.
+            max_amplitude = 32767
+            target_rms = max_amplitude * (10 ** (target_db / 20))
+
+            # Calculate gain factor needed
+            gain = target_rms / rms
+
+            # Limit gain to prevent excessive amplification of quiet audio
+            # and to prevent clipping of loud audio
+            gain = max(0.5, min(gain, 3.0))  # Keep gain between 0.5x and 3x
+
+            # Apply gain using audioop (efficient C implementation)
+            normalized = audioop.mul(pcm_data, 2, gain)
+
+            # Clip any samples that exceeded int16 range after gain
+            # (audioop.mul can produce values outside valid range)
+            audio_array = np.frombuffer(normalized, dtype=np.int16)
+            clipped = np.clip(audio_array, -32767, 32767).astype(np.int16)
+
+            return clipped.tobytes()
+
+        except Exception as e:
+            log.warning(f"Volume normalization failed: {e}, returning original audio")
+            return pcm_data
 
     async def _stream_audio_output(self, audio_data: bytes):
         """
         Stream audio to output in chunks with interrupt handling
+        Uses smaller chunks and immediate sends to prevent cutoffs
 
         Args:
             audio_data: Raw PCM audio bytes
         """
-        chunk_size = 320  # 20ms chunks at 8kHz (160 samples * 2 bytes)
+        chunk_size = 160  # 10ms chunks at 8kHz (80 samples * 2 bytes) - smaller = no cutoff
+        total_chunks = 0
 
         for i in range(0, len(audio_data), chunk_size):
             if self.speech_interrupted or self.state == BotState.ENDED:
@@ -544,11 +695,15 @@ questions when needed. Your goal is to help the caller efficiently."""
             if self.on_audio_output:
                 try:
                     self.on_audio_output(chunk)
+                    total_chunks += 1
                 except Exception as e:
                     log.error(f"Audio output callback error: {e}")
 
-            # Small delay to maintain real-time streaming
-            await asyncio.sleep(0.02)  # 20ms
+            # Tiny yield to prevent WebSocket buffer overflow but maintain real-time
+            await asyncio.sleep(0.001)  # 1ms yield between chunks
+
+        # Log streaming completion for debugging
+        log.debug(f"Streamed {total_chunks} audio chunks ({len(audio_data)} bytes)")
 
     async def feed_audio(self, audio_chunk: bytes):
         """
@@ -584,7 +739,7 @@ questions when needed. Your goal is to help the caller efficiently."""
 
         if self.deepgram_connection:
             try:
-                await self.deepgram_connection.finish()
+                self.deepgram_connection.finish()
             except Exception as e:
                 log.error(f"Deepgram cleanup error: {e}")
 
@@ -650,7 +805,7 @@ Return a JSON object with:
             ]
 
             response = await self.groq.chat.completions.create(
-                model="llama-3.1-70b-instant",
+                model="llama-3.1-70b-versatile",
                 messages=messages,
                 temperature=0.3,
                 max_tokens=300
@@ -766,6 +921,18 @@ Use this context to provide more personalized and relevant responses."""
         self.is_speaking = False
         self.speech_interrupted = True
         await self.end_call(reason="emergency_stop")
+
+    def can_send_sms(self) -> bool:
+        """
+        Check if SMS/application links can be sent on this call.
+
+        Returns True only for live human calls, never for voicemails.
+        Use this before sending any SMS messages to prevent spamming voicemails.
+
+        Returns:
+            bool: True if this is a human call and SMS is allowed
+        """
+        return self.call_type == "human"
 
 
 # Example usage and integration helper

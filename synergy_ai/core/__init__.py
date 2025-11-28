@@ -1,1 +1,1 @@
-# NeuralSync Core Module
+# RingAI Core Module

@@ -1,5 +1,5 @@
 """
-NeuralSync - Clean Dark Dashboard Styling
+RingAI - Clean Dark Dashboard Styling
 Modern dark theme with orange/coral accents.
 """
 
@@ -20,7 +20,7 @@ def get_ios_css() -> str:
         --border-color: rgba(255, 255, 255, 0.06);
         --text-primary: #ffffff;
         --text-secondary: rgba(255, 255, 255, 0.7);
-        --text-muted: rgba(255, 255, 255, 0.4);
+        --text-muted: rgba(255, 255, 255, 0.65);
         --accent: #007AFF;
         --accent-hover: #0063d1;
         --green: #30D158;
@@ -105,6 +105,55 @@ def get_ios_css() -> str:
     .stButton > button[kind="primary"]:hover {
         background: var(--accent-hover) !important;
         border-color: var(--accent-hover) !important;
+    }
+
+    /* Secondary buttons - using correct Streamlit selector */
+    [data-testid="stBaseButton-secondary"] {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+        border: 1px solid rgba(255, 255, 255, 0.2) !important;
+        border-radius: var(--radius) !important;
+    }
+
+    [data-testid="stBaseButton-secondary"]:hover {
+        background: var(--bg-card-hover) !important;
+        border-color: rgba(255, 255, 255, 0.3) !important;
+        color: var(--text-primary) !important;
+    }
+
+    /* Also target by kind attribute as fallback */
+    .stButton > button[kind="secondary"],
+    button[kind="secondary"] {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+        border: 1px solid rgba(255, 255, 255, 0.2) !important;
+    }
+
+    /* Form submit buttons */
+    [data-testid="stFormSubmitButton"] button,
+    .stFormSubmitButton button {
+        background: var(--accent) !important;
+        color: white !important;
+        border: 1px solid var(--accent) !important;
+        border-radius: var(--radius) !important;
+    }
+
+    [data-testid="stFormSubmitButton"] button:hover,
+    .stFormSubmitButton button:hover {
+        background: var(--accent-hover) !important;
+        border-color: var(--accent-hover) !important;
+    }
+
+    /* Ensure all button text is visible */
+    button, .stButton button {
+        color: var(--text-primary) !important;
+    }
+
+    /* Download buttons */
+    [data-testid="stDownloadButton"] button {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+        border: 1px solid rgba(255, 255, 255, 0.2) !important;
     }
 
     /* ==================== INPUTS ==================== */
@@ -330,12 +379,217 @@ def get_ios_css() -> str:
     }
 
     ::-webkit-scrollbar-thumb {
-        background: rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.25);
         border-radius: 3px;
     }
 
     ::-webkit-scrollbar-thumb:hover {
-        background: rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.4);
+    }
+
+    /* ==================== DIALOGS/MODALS ==================== */
+
+    /* Force dark background on all dialog elements */
+    [data-testid="stModal"],
+    [data-testid="stDialog"],
+    [role="dialog"],
+    div[data-baseweb="modal"] {
+        background: #1e1e1e !important;
+    }
+
+    [data-testid="stModal"] > div,
+    [data-testid="stDialog"] > div,
+    [role="dialog"] > div,
+    div[data-baseweb="modal"] > div,
+    div[data-modal-container="true"] {
+        background: #1e1e1e !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 16px !important;
+    }
+
+    /* Modal inner content */
+    [role="dialog"] [data-testid="stVerticalBlock"],
+    [data-baseweb="modal"] [data-testid="stVerticalBlock"] {
+        background: #1e1e1e !important;
+    }
+
+    /* Force white text on all dialog text elements */
+    [data-testid="stModal"] p,
+    [data-testid="stModal"] span,
+    [data-testid="stModal"] label,
+    [data-testid="stModal"] div,
+    [data-testid="stDialog"] p,
+    [data-testid="stDialog"] span,
+    [data-testid="stDialog"] label,
+    [data-testid="stDialog"] div,
+    [role="dialog"] p,
+    [role="dialog"] span,
+    [role="dialog"] label,
+    [role="dialog"] div,
+    [data-baseweb="modal"] p,
+    [data-baseweb="modal"] span,
+    [data-baseweb="modal"] label,
+    [data-baseweb="modal"] div {
+        color: #ffffff !important;
+        background: transparent !important;
+    }
+
+    [data-testid="stModal"] h1,
+    [data-testid="stModal"] h2,
+    [data-testid="stModal"] h3,
+    [data-testid="stDialog"] h1,
+    [data-testid="stDialog"] h2,
+    [data-testid="stDialog"] h3,
+    [role="dialog"] h1,
+    [role="dialog"] h2,
+    [role="dialog"] h3,
+    [data-baseweb="modal"] h1,
+    [data-baseweb="modal"] h2,
+    [data-baseweb="modal"] h3 {
+        color: #ffffff !important;
+    }
+
+    /* Dialog/Modal input fields - dark gray background */
+    [data-testid="stModal"] input,
+    [data-testid="stModal"] select,
+    [data-testid="stDialog"] input,
+    [data-testid="stDialog"] select,
+    [role="dialog"] input,
+    [role="dialog"] select,
+    [data-baseweb="modal"] input,
+    [data-baseweb="modal"] select {
+        background: #2a2a2a !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.15) !important;
+    }
+
+    /* Dialog Agent Prompt text area - gray background with white text */
+    [role="dialog"] [data-testid="stTextArea-dialog_prompt"] textarea,
+    [data-baseweb="modal"] [data-testid="stTextArea-dialog_prompt"] textarea {
+        background: #3a3a3a !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.2) !important;
+    }
+
+    /* Dialog Voicemail text area - white background with gray text */
+    [role="dialog"] [data-testid="stTextArea-dialog_vm"] textarea,
+    [data-baseweb="modal"] [data-testid="stTextArea-dialog_vm"] textarea {
+        background: #ffffff !important;
+        color: #333333 !important;
+        border: 1px solid rgba(0, 0, 0, 0.2) !important;
+    }
+
+    /* Default dialog text areas (fallback) */
+    [role="dialog"] textarea,
+    [data-baseweb="modal"] textarea {
+        background: #2a2a2a !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.15) !important;
+    }
+
+    /* Dialog selectbox styling */
+    [role="dialog"] [data-baseweb="select"] > div,
+    [data-baseweb="modal"] [data-baseweb="select"] > div {
+        background: #2a2a2a !important;
+        border-color: rgba(255, 255, 255, 0.15) !important;
+    }
+
+    [role="dialog"] [data-baseweb="select"] > div > div,
+    [data-baseweb="modal"] [data-baseweb="select"] > div > div {
+        color: #ffffff !important;
+    }
+
+    /* Dialog slider labels - gray text */
+    [role="dialog"] [data-testid="stSlider"] label,
+    [role="dialog"] .stSlider label,
+    [data-baseweb="modal"] [data-testid="stSlider"] label {
+        color: rgba(255, 255, 255, 0.7) !important;
+    }
+
+    /* Dialog slider thumb value - gray */
+    [role="dialog"] [data-testid="stThumbValue"],
+    [data-baseweb="modal"] [data-testid="stThumbValue"] {
+        color: rgba(255, 255, 255, 0.7) !important;
+    }
+
+    /* Dialog sliders - white track and thumb */
+    [role="dialog"] [data-baseweb="slider"],
+    [data-baseweb="modal"] [data-baseweb="slider"] {
+        background: transparent !important;
+    }
+
+    [role="dialog"] [data-baseweb="slider"] [role="slider"],
+    [data-baseweb="modal"] [data-baseweb="slider"] [role="slider"] {
+        background: #ffffff !important;
+    }
+
+    [role="dialog"] [data-baseweb="slider"] > div > div,
+    [data-baseweb="modal"] [data-baseweb="slider"] > div > div {
+        background: rgba(255, 255, 255, 0.3) !important;
+    }
+
+    [role="dialog"] [data-baseweb="slider"] > div > div > div,
+    [data-baseweb="modal"] [data-baseweb="slider"] > div > div > div {
+        background: #007AFF !important;
+    }
+
+    /* Slider thumb */
+    [role="dialog"] [data-baseweb="slider"] [data-testid="stThumb"],
+    [data-baseweb="modal"] [data-baseweb="slider"] [data-testid="stThumb"],
+    [role="dialog"] .stSlider > div > div > div > div,
+    [data-baseweb="modal"] .stSlider > div > div > div > div {
+        background: #ffffff !important;
+        border: 2px solid #007AFF !important;
+    }
+
+    /* Dialog backdrop */
+    [data-testid="stModalBackdrop"],
+    [data-baseweb="modal-backdrop"] {
+        background: rgba(0, 0, 0, 0.8) !important;
+    }
+
+    /* Dialog close button */
+    [role="dialog"] button[kind="icon"],
+    [data-baseweb="modal"] button[kind="icon"] {
+        color: #ffffff !important;
+    }
+
+    /* ==================== TOOLTIPS ==================== */
+
+    [data-testid="stTooltipContent"],
+    [data-baseweb="tooltip"] {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+        border: 1px solid var(--border-color) !important;
+    }
+
+    [data-baseweb="tooltip"] div {
+        color: var(--text-primary) !important;
+        background: var(--bg-card) !important;
+    }
+
+    /* Tooltip arrow */
+    [data-baseweb="tooltip"] [data-popper-arrow] {
+        background: var(--bg-card) !important;
+    }
+
+    /* Help icon tooltips */
+    .stTooltipIcon + div,
+    [data-testid="stMarkdownContainer"] + div[role="tooltip"] {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+    }
+
+    /* Generic tooltip styling */
+    div[role="tooltip"] {
+        background: var(--bg-card) !important;
+        color: var(--text-primary) !important;
+        border: 1px solid var(--border-color) !important;
+        border-radius: 8px !important;
+    }
+
+    div[role="tooltip"] * {
+        color: var(--text-primary) !important;
     }
 
     /* ==================== HIDE STREAMLIT BRANDING & AUTO-NAV ==================== */
@@ -425,9 +679,9 @@ def render_sidebar(current_page: str = None):
             st.markdown("""
                 <div style='text-align: center; padding: 1rem 0 1.5rem 0;'>
                     <h1 style='margin: 0; font-size: 1.5rem; color: #007AFF;'>
-                        NeuralSync
+                        RingAI
                     </h1>
-                    <p style='margin: 0.25rem 0 0 0; color: rgba(255, 255, 255, 0.4); font-size: 0.7rem;'>
+                    <p style='margin: 0.25rem 0 0 0; color: rgba(255, 255, 255, 0.7); font-size: 0.7rem;'>
                         AI Voice Automation
                     </p>
                 </div>
@@ -435,7 +689,7 @@ def render_sidebar(current_page: str = None):
 
         st.markdown("---")
 
-        # Define pages
+        # Define pages (SignalWire Cloud - Asterisk removed)
         pages = {
             "Home": "main.py",
             "Dashboard": "pages/1_Dashboard.py",
@@ -461,8 +715,8 @@ def render_sidebar(current_page: str = None):
         st.markdown("<div style='flex-grow: 1; min-height: 200px;'></div>", unsafe_allow_html=True)
         st.markdown("""
             <div style='text-align: center;'>
-                <p style='margin: 0; color: rgba(255, 255, 255, 0.3); font-size: 0.65rem;'>
-                    v1.0.0
+                <p style='margin: 0; color: rgba(255, 255, 255, 0.55); font-size: 0.65rem;'>
+                    v2.0.0 SignalWire
                 </p>
             </div>
         """, unsafe_allow_html=True)

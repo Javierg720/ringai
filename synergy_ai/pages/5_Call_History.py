@@ -1,5 +1,5 @@
 """
-Call History Page - NeuralSync
+Call History Page - RingAI
 Searchable call history with filters, recording playback, and transcript viewing.
 """
 
@@ -275,4 +275,4 @@ else:
 
 # Footer
 st.markdown("---")
-st.caption("NeuralSync - Call History Management")
+st.caption("RingAI - Call History Management")
