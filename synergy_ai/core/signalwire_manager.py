@@ -104,6 +104,16 @@ class SignalWireManager:
         if not endpoint:
             raise ValueError("Endpoint (destination number) is required")
 
+        # Format destination number to E.164
+        clean_endpoint = ''.join(c for c in endpoint if c.isdigit() or c == '+')
+        if not clean_endpoint.startswith('+'):
+            # Assume US number if no country code
+            clean_endpoint = '+1' + clean_endpoint.lstrip('1')
+
+        # Validate E.164 format (should be +1XXXXXXXXXX for US)
+        if len(clean_endpoint) < 11 or len(clean_endpoint) > 15:
+            raise ValueError(f"Invalid phone number format: {endpoint} -> {clean_endpoint}")
+
         # Use master number as default caller ID
         from_number = caller_id or self.master_number
         if not from_number:
@@ -114,7 +124,7 @@ class SignalWireManager:
 
         # Prepare call parameters
         call_params: Dict[str, Any] = {
-            'to': endpoint,
+            'to': clean_endpoint,
             'from_': from_number,
             'url': webhook_url,
             'timeout': timeout_ms // 1000,  # Convert ms to seconds
@@ -288,6 +298,117 @@ class SignalWireManager:
         except Exception as e:
             logger.error(f"Failed to list active calls: {str(e)}")
             return []
+
+    def is_mobile_number(self, phone_number: str) -> bool:
+        """
+        Check if a phone number is likely a mobile number.
+
+        Uses SignalWire carrier lookup when available, falls back to prefix heuristics.
+
+        Args:
+            phone_number: Phone number to check (E.164 format preferred)
+
+        Returns:
+            True if likely mobile, False otherwise
+        """
+        try:
+            # Clean the number
+            clean_number = ''.join(c for c in phone_number if c.isdigit() or c == '+')
+            if not clean_number.startswith('+'):
+                clean_number = '+1' + clean_number.lstrip('1')
+
+            # Try SignalWire carrier lookup
+            try:
+                lookup = self.client.lookups.phone_numbers(clean_number).fetch(type=['carrier'])
+                carrier_type = lookup.carrier.get('type', '').lower() if lookup.carrier else ''
+                if carrier_type:
+                    is_mobile = carrier_type in ['mobile', 'voip']
+                    logger.debug(f"Carrier lookup for {clean_number}: type={carrier_type}, is_mobile={is_mobile}")
+                    return is_mobile
+            except Exception as lookup_error:
+                logger.debug(f"Carrier lookup failed, using heuristics: {lookup_error}")
+
+            # Fallback: US mobile prefixes heuristic (not 100% accurate but reasonable)
+            # Most US numbers are mobile these days, so default to True for US numbers
+            if clean_number.startswith('+1') and len(clean_number) == 12:
+                return True  # Assume US numbers are mobile
+
+            return True  # Default to allowing SMS
+
+        except Exception as e:
+            logger.error(f"Error checking mobile number {phone_number}: {e}")
+            return False
+
+    async def send_sms(
+        self,
+        to_number: str,
+        message: str,
+        from_number: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Send an SMS message via SignalWire.
+
+        Args:
+            to_number: Destination phone number
+            message: SMS message body
+            from_number: Sender number (defaults to MASTER_NUMBER)
+
+        Returns:
+            Dict containing:
+                - message_sid: SignalWire message SID
+                - status: Message status
+                - to: Destination number
+                - success: Boolean indicating success
+
+        Raises:
+            ValueError: If required parameters are missing
+        """
+        if not to_number:
+            raise ValueError("Destination number is required")
+        if not message:
+            raise ValueError("Message body is required")
+
+        # Use master number as default sender
+        sender = from_number or self.master_number
+        if not sender:
+            raise ValueError("No from_number provided and MASTER_NUMBER not set")
+
+        # Clean destination number
+        clean_to = ''.join(c for c in to_number if c.isdigit() or c == '+')
+        if not clean_to.startswith('+'):
+            clean_to = '+1' + clean_to.lstrip('1')
+
+        try:
+            logger.info(f"Sending SMS from {sender} to {clean_to}")
+
+            # Send via SignalWire
+            sms = self.client.messages.create(
+                to=clean_to,
+                from_=sender,
+                body=message
+            )
+
+            result = {
+                'message_sid': sms.sid,
+                'status': sms.status,
+                'to': clean_to,
+                'from': sender,
+                'success': True
+            }
+
+            logger.info(f"SMS sent successfully: {sms.sid} (status: {sms.status})")
+            return result
+
+        except Exception as e:
+            logger.error(f"Failed to send SMS to {clean_to}: {str(e)}")
+            return {
+                'message_sid': None,
+                'status': 'failed',
+                'to': clean_to,
+                'from': sender,
+                'success': False,
+                'error': str(e)
+            }
 
 
 # Convenience function to get singleton instance

@@ -151,6 +151,9 @@ class Bot:
         # Set by media_stream.py based on AMD detection result
         self.call_type: str = "human"  # Default to human, voicemails never reach bot anyway
 
+        # Caller phone number for SMS - set by media_stream.py
+        self.caller_phone_number: Optional[str] = None
+
         # Metrics
         self.metrics = CallMetrics()
 
@@ -450,6 +453,22 @@ questions when needed. Your goal is to help the caller efficiently."""
             llm_latency = (time.time() - llm_start) * 1000
 
             response_text = response.choices[0].message.content.strip()
+
+            # Check for function call triggers from LLM
+            # Format: <function_call name="send_application_link">...</function_call>
+            import re
+            function_call_pattern = r'<function_call\s+name="send_application_link"[^>]*>.*?</function_call>'
+            if re.search(function_call_pattern, response_text, re.DOTALL):
+                # Remove the function call XML from spoken text
+                response_text = re.sub(function_call_pattern, '', response_text, flags=re.DOTALL).strip()
+                # Send the SMS in background (don't wait)
+                asyncio.create_task(self._auto_send_application_link())
+                log.info(f"Bot {self.bot_id}: LLM triggered application link send via function_call")
+            # Also check legacy [SEND_APPLICATION_LINK] format for backwards compatibility
+            elif "[SEND_APPLICATION_LINK]" in response_text:
+                response_text = response_text.replace("[SEND_APPLICATION_LINK]", "").strip()
+                asyncio.create_task(self._auto_send_application_link())
+                log.info(f"Bot {self.bot_id}: LLM triggered application link send")
 
             # Update metrics
             count = sum(1 for t in self.conversation_history if t.speaker == "bot") + 1
@@ -933,6 +952,110 @@ Use this context to provide more personalized and relevant responses."""
             bool: True if this is a human call and SMS is allowed
         """
         return self.call_type == "human"
+
+    async def _auto_send_application_link(self):
+        """
+        Internal helper for LLM-triggered application link sends.
+        Called when LLM response contains [SEND_APPLICATION_LINK].
+        """
+        try:
+            result = await self.send_application_link()
+            if result.get('success'):
+                log.info(f"Bot {self.bot_id}: Auto-sent application link successfully")
+            else:
+                log.warning(f"Bot {self.bot_id}: Auto-send failed: {result.get('message')}")
+        except Exception as e:
+            log.error(f"Bot {self.bot_id}: Auto-send error: {e}")
+
+    async def send_application_link(
+        self,
+        application_url: str = "https://apply.fundexpress.com",
+        custom_message: str = None
+    ) -> Dict[str, Any]:
+        """
+        Send application link via SMS to the caller.
+
+        Only sends if:
+        - This is a live human call (not voicemail)
+        - We have a valid phone number
+        - Number is verified as mobile
+
+        Args:
+            application_url: URL to send (default: Fund Express application)
+            custom_message: Optional custom message (default uses standard template)
+
+        Returns:
+            Dict with success status and details
+        """
+        # Check if SMS is allowed on this call type
+        if not self.can_send_sms():
+            log.info(f"Bot {self.bot_id}: SMS blocked - call_type is {self.call_type}")
+            return {
+                'success': False,
+                'reason': 'voicemail_call',
+                'message': 'SMS not sent - this is a voicemail call'
+            }
+
+        # Check if we have a phone number
+        if not self.caller_phone_number:
+            log.warning(f"Bot {self.bot_id}: No caller phone number available for SMS")
+            return {
+                'success': False,
+                'reason': 'no_phone_number',
+                'message': 'No phone number available'
+            }
+
+        try:
+            # Import SignalWire manager
+            from core.signalwire_manager import get_signalwire_manager
+            sw_manager = get_signalwire_manager()
+
+            # Check if it's a mobile number
+            if not sw_manager.is_mobile_number(self.caller_phone_number):
+                log.info(f"Bot {self.bot_id}: Number {self.caller_phone_number} is not mobile - SMS skipped")
+                return {
+                    'success': False,
+                    'reason': 'not_mobile',
+                    'message': 'Number is not a mobile phone - SMS not sent'
+                }
+
+            # Build message
+            if custom_message:
+                sms_message = custom_message
+            else:
+                sms_message = (
+                    f"Thanks for speaking with Fund Express! "
+                    f"Start your application here: {application_url} "
+                    f"- Ava, Fund Express"
+                )
+
+            # Send SMS
+            result = await sw_manager.send_sms(
+                to_number=self.caller_phone_number,
+                message=sms_message
+            )
+
+            if result.get('success'):
+                log.info(f"Bot {self.bot_id}: Application link sent to {self.caller_phone_number}")
+                # Record in conversation history
+                self.conversation_history.append(ConversationTurn(
+                    timestamp=datetime.now(),
+                    speaker="system",
+                    text=f"SMS sent: {sms_message}",
+                    metadata={'sms_sid': result.get('message_sid'), 'to': self.caller_phone_number}
+                ))
+            else:
+                log.error(f"Bot {self.bot_id}: Failed to send SMS - {result.get('error')}")
+
+            return result
+
+        except Exception as e:
+            log.error(f"Bot {self.bot_id}: Error sending application link: {e}")
+            return {
+                'success': False,
+                'reason': 'error',
+                'message': str(e)
+            }
 
 
 # Example usage and integration helper

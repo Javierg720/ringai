@@ -37,12 +37,13 @@ active_calls: Dict[str, Bot] = {}
 class MediaStreamHandler:
     """Handles a single SignalWire media stream connection."""
 
-    def __init__(self, websocket: WebSocket, call_sid: str, agent_id: str = None, lead_name: str = None, call_type: str = "human"):
+    def __init__(self, websocket: WebSocket, call_sid: str, agent_id: str = None, lead_name: str = None, call_type: str = "human", to_number: str = None):
         self.websocket = websocket
         self.call_sid = call_sid
         self.agent_id = agent_id
         self.lead_name = lead_name
         self.call_type = call_type  # "human" or "voicemail" - controls if SMS can be sent
+        self.to_number = to_number  # Destination phone number for SMS
         self.bot: Optional[Bot] = None
         self.stream_sid: Optional[str] = None
         self.is_active = False
@@ -114,6 +115,8 @@ class MediaStreamHandler:
             self.bot.on_audio_output = self._sync_audio_output
             # Set call_type so bot knows if it can send SMS (only on human calls)
             self.bot.call_type = self.call_type
+            # Set caller phone number for SMS
+            self.bot.caller_phone_number = self.to_number
             active_calls[self.call_sid] = self.bot
             self.is_active = True
             logger.info(f"Bot created for call {self.call_sid} with custom prompt: {bool(system_prompt)}, call_type={self.call_type}")
@@ -258,7 +261,7 @@ class MediaStreamHandler:
 
 
 @router.websocket("/stream/{call_sid}")
-async def media_stream_endpoint(websocket: WebSocket, call_sid: str, agent_id: str = None, lead_name: str = None, call_type: str = "human"):
+async def media_stream_endpoint(websocket: WebSocket, call_sid: str, agent_id: str = None, lead_name: str = None, call_type: str = "human", to_number: str = None):
     """
     WebSocket endpoint for SignalWire media stream.
 
@@ -268,11 +271,12 @@ async def media_stream_endpoint(websocket: WebSocket, call_sid: str, agent_id: s
         agent_id: Optional agent ID for custom prompt
         lead_name: Optional lead name for prompt variables
         call_type: "human" or "voicemail" - controls if SMS links can be sent
+        to_number: Destination phone number for SMS
     """
     await websocket.accept()
-    logger.info(f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, call_type={call_type}")
+    logger.info(f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, call_type={call_type}, to_number={to_number}")
 
-    handler = MediaStreamHandler(websocket, call_sid, agent_id=agent_id, lead_name=lead_name, call_type=call_type)
+    handler = MediaStreamHandler(websocket, call_sid, agent_id=agent_id, lead_name=lead_name, call_type=call_type, to_number=to_number)
 
     try:
         while True:

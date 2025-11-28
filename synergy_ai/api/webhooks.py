@@ -100,6 +100,8 @@ async def voice_outbound(request: Request) -> Response:
             if lead_name:
                 from urllib.parse import quote
                 stream_params.append(f"lead_name={quote(lead_name)}")
+            if to_number:
+                stream_params.append(f"to_number={quote(to_number)}")  # For SMS
             stream_params.append("call_type=human")  # Mark as human for SMS eligibility
 
             if stream_params:
@@ -257,13 +259,15 @@ async def voice_amd(request: Request) -> Response:
             host = request.headers.get("host", request.url.hostname)
             stream_url = f"wss://{host}/media/stream/{call_sid}"
 
-            # Pass agent_id, lead_name, and is_human flag to stream
+            # Pass agent_id, lead_name, to_number, and is_human flag to stream
             stream_params = []
             if agent_id:
                 stream_params.append(f"agent_id={agent_id}")
             if lead_name:
                 from urllib.parse import quote
                 stream_params.append(f"lead_name={quote(lead_name)}")
+            if to_number:
+                stream_params.append(f"to_number={quote(to_number)}")  # For SMS
             # Mark as human call so bot knows it can send SMS
             stream_params.append("call_type=human")
 
