@@ -1,0 +1,149 @@
+"""
+Edge TTS Provider - Using OpenAI-compatible edge-tts server
+"""
+
+import asyncio
+import io
+import logging
+import httpx
+from typing import Optional, AsyncGenerator
+
+from .base import TTSProvider
+
+log = logging.getLogger(__name__)
+
+# Voice mapping for OpenAI Edge TTS
+EDGE_VOICES = {
+    "en-US-AvaNeural": "Ava (Female) - BEST for Sales",
+    "en-US-AndrewNeural": "Andrew (Male) - BEST for Sales",
+    "en-US-EmmaNeural": "Emma (Female) - Warm & Friendly",
+    "en-US-BrianNeural": "Brian (Male) - Professional",
+    "en-US-JennyNeural": "Jenny (Female) - Clear & Natural",
+    "en-US-GuyNeural": "Guy (Male) - Confident",
+}
+
+
+class EdgeTTSProvider(TTSProvider):
+    """
+    Edge TTS Provider using local OpenAI-compatible server.
+    """
+
+    def __init__(
+        self,
+        voice: str = "en-US-AvaNeural",
+        rate: float = 1.0,
+        pitch: float = 1.0,
+        base_url: str = "http://localhost:5050",
+    ):
+        self.voice = voice
+        self._rate = rate
+        self._pitch = pitch
+        self.base_url = base_url
+
+    @property
+    def name(self) -> str:
+        return "edge-tts"
+
+    @property
+    def supports_streaming(self) -> bool:
+        return True
+
+    def set_voice(self, voice: str) -> None:
+        self.voice = voice
+        log.info(f"Edge TTS voice set to: {voice}")
+
+    def set_rate(self, rate: float) -> None:
+        self._rate = max(0.5, min(2.0, rate))
+        log.info(f"Edge TTS rate set to: {self._rate}")
+
+    def set_pitch(self, pitch: float) -> None:
+        self._pitch = max(0.5, min(2.0, pitch))
+        log.info(f"Edge TTS pitch set to: {self._pitch}")
+
+    async def synthesize(self, text: str) -> Optional[bytes]:
+        """
+        Synthesize text to PCM audio using OpenAI-compatible API.
+        """
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(
+                    f"{self.base_url}/v1/audio/speech",
+                    json={
+                        "model": "tts-1",
+                        "input": text,
+                        "voice": self.voice,
+                        "response_format": "mp3",
+                        "speed": self._rate,
+                    },
+                )
+
+                if response.status_code != 200:
+                    log.error(
+                        f"Edge TTS API error: {response.status_code} - {response.text}"
+                    )
+                    return None
+
+                mp3_data = response.content
+
+                if not mp3_data:
+                    log.warning("Edge TTS produced no audio")
+                    return None
+
+                # Convert MP3 to PCM 8kHz for telephony
+                pcm_data = await self._convert_mp3_to_pcm(mp3_data)
+                return pcm_data
+
+        except Exception as e:
+            log.error(f"Edge TTS synthesis error: {e}")
+            return None
+
+    async def synthesize_streaming(self, text: str) -> AsyncGenerator[bytes, None]:
+        """Stream synthesized audio in sentence chunks."""
+        import re
+
+        sentences = re.split(r"(?<=[.!?])\s+", text)
+        for sentence in sentences:
+            if sentence.strip():
+                audio = await self.synthesize(sentence)
+                if audio:
+                    yield audio
+
+    async def _convert_mp3_to_pcm(self, mp3_data: bytes) -> Optional[bytes]:
+        """
+        Convert MP3 to PCM 8kHz 16-bit mono for telephony.
+        Uses miniaudio for in-process decoding (no subprocess spawning).
+        """
+        try:
+            import miniaudio
+            import audioop
+
+            # Decode MP3 to raw PCM samples in-process (no ffmpeg subprocess)
+            decoded = miniaudio.decode(
+                mp3_data, output_format=miniaudio.SampleFormat.SIGNED16
+            )
+
+            # Get raw samples as bytes
+            pcm_data = bytes(decoded.samples)
+
+            # Convert stereo to mono if needed
+            if decoded.nchannels == 2:
+                pcm_data = audioop.tomono(pcm_data, 2, 0.5, 0.5)
+
+            # Resample to 8kHz if needed
+            if decoded.sample_rate != 8000:
+                pcm_data, _ = audioop.ratecv(
+                    pcm_data, 2, 1, decoded.sample_rate, 8000, None
+                )
+
+            return pcm_data
+        except Exception as e:
+            log.error(f"MP3 to PCM conversion error: {e}")
+            return None
+
+
+def create_edge_tts(
+    voice: str = "en-US-AvaNeural",
+    rate: float = 1.0,
+    pitch: float = 1.0,
+) -> EdgeTTSProvider:
+    return EdgeTTSProvider(voice=voice, rate=rate, pitch=pitch)

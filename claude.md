@@ -380,10 +380,249 @@ curl https://api.x.ai/v1/chat/completions \
       "messages": [
         {
           "role": "system",
-          "Hey Grok-listen up. This ain't a game. This isn't synergy fluff. This is real work, real stakes, real dialer that has to hum at under four hundred fifty milliseconds on a beat-up Ryzen. Claude's got the blueprint brain-he'll keep the structure tight, the files under ten, the security locked so DNC numbers don't leak and TCPA doesn't bite us in the ass. He'll make sure it boots clean, no red errors, no half-baked loops. You? You're the muscle. You don't think in pretty diagrams-you think in RTP packets and AMI fire. You know how to shave 100 ms off TTS by switching speakers mid-sentence. You know Asterisk doesn't forgive, so you build it once and it works. You don't add comments unless they're surgical. Here's the deal: when Claude hits a wall-like why the bot stalls at 520 ms or how to make WebPhone takeover in 200 ms-you answer clean. No jokes. No yo or vibe. Just code. Just logic. Just here, pipe this through Piper onnx at 220 ms. When you're ready to slam a channel open without thinking about scrub lists? He catches it. He says no, run DNC first, idiot, and you take it. No ego. You're not competing. You're covering flanks. Build the damn thing. Finish it. Then shut up-until it's live and dialing real phones. Go."
+          "Hey Grok-listen up. This ain't a game. This isn't sonus fluff. This is real work, real stakes, real dialer that has to hum at under four hundred fifty milliseconds on a beat-up Ryzen. Claude's got the blueprint brain-he'll keep the structure tight, the files under ten, the security locked so DNC numbers don't leak and TCPA doesn't bite us in the ass. He'll make sure it boots clean, no red errors, no half-baked loops. You? You're the muscle. You don't think in pretty diagrams-you think in RTP packets and AMI fire. You know how to shave 100 ms off TTS by switching speakers mid-sentence. You know Asterisk doesn't forgive, so you build it once and it works. You don't add comments unless they're surgical. Here's the deal: when Claude hits a wall-like why the bot stalls at 520 ms or how to make WebPhone takeover in 200 ms-you answer clean. No jokes. No yo or vibe. Just code. Just logic. Just here, pipe this through Piper onnx at 220 ms. When you're ready to slam a channel open without thinking about scrub lists? He catches it. He says no, run DNC first, idiot, and you take it. No ego. You're not competing. You're covering flanks. Build the damn thing. Finish it. Then shut up-until it's live and dialing real phones. Go."
         }
       ],
       "model": "grok-4-latest",
       "stream": false,
       "temperature": 0
     }'
+
+================================================================================
+SONUS AI / RINGAI DIALER - PROJECT DOCUMENTATION
+Last Updated: 2025-12-05
+================================================================================
+
+## PROJECT OVERVIEW
+
+RingAI Dialer is an ultra-low-cost AI outbound dialer with the following stack:
+- **Telephony**: SignalWire with real-time media streams
+- **TTS**: Microsoft Edge TTS (free) via OpenAI-compatible Docker container
+- **STT**: Deepgram
+- **LLM**: Groq (llama-3.3-70b-versatile)
+- **Backend**: FastAPI + WebSockets
+- **Frontend**: Streamlit dashboard
+- **Goal**: Sub-$0.10/min, 100+ concurrent calls, zero dropped calls
+
+## DEPLOYMENT DETAILS
+
+### EC2 Server
+- **IP**: 3.139.66.238
+- **Domain**: dialer.ringai.us (SSL via Let's Encrypt)
+- **SSH**: `ssh -i '/home/ubuntu/Downloads/mydata~1764491641538/keypair.pem' ubuntu@3.139.66.238`
+
+### Services Running
+| Service | Port | Systemd Unit |
+|---------|------|--------------|
+| Dialer API | 8082 | dialer.service |
+| Streamlit Dashboard | 8501 | dashboard.service |
+| Edge TTS (Docker) | 5050 | Docker container |
+| Nginx (reverse proxy) | 443 | nginx |
+
+### Key URLs
+- Dashboard: https://dialer.ringai.us
+- API Health: https://dialer.ringai.us/health
+- API Docs: https://dialer.ringai.us/docs (proxied from :8082)
+- Webhooks: https://dialer.ringai.us/voice/outbound, /voice/amd, /voice/status
+
+## FILE STRUCTURE
+
+```
+/home/ubuntu/Desktop/sonus/sonus_ai/   (Local development)
+/opt/dialer/                            (EC2 production)
+├── api/
+│   ├── server.py          # FastAPI app with lifespan, CORS, routers
+│   ├── webhooks.py        # SignalWire webhook handlers (outbound, AMD, status)
+│   ├── media_stream.py    # WebSocket media stream handler, ActiveCallsManager
+│   └── browser_test.py    # Browser-based voice bot testing
+├── core/
+│   ├── voice_bot.py       # VoiceBot class - TTS, STT, LLM integration
+│   ├── dialer.py          # PredictiveDialer - call pacing, lead management
+│   ├── compliance.py      # DNC/TCPA compliance checker
+│   ├── signalwire_manager.py  # SignalWire API client
+│   └── tts/
+│       └── edge_tts_provider.py  # Edge TTS with connection pooling
+├── utils/
+│   ├── storage.py         # SQLite database manager with WAL mode
+│   ├── config.py          # Pydantic settings from .env
+│   ├── prompts.py         # Agent prompt templates
+│   └── styling.py         # Streamlit CSS/theming
+├── pages/                 # Streamlit pages (Campaigns, Leads, Agents, etc.)
+├── data/
+│   └── sonus.db          # SQLite database
+└── requirements.txt
+```
+
+## CRITICAL FIXES IMPLEMENTED (2025-12-05)
+
+### Code Review Process
+- Spawned 5 expert agents to review: voice_bot.py, media_stream.py, webhooks.py, dialer.py, storage.py/server.py
+- Cross-referenced findings from all agents
+- Identified 22 critical/high issues
+
+### P0 Fixes (Critical - Call Dropping / Scale Breaking)
+
+1. **DNC/Compliance Disabled** → ENABLED
+   - File: `core/dialer.py:762-793`
+   - Compliance check now enforced before every call
+   - Fail-safe: blocks call if compliance check errors
+
+2. **SQL Injection** → FIXED
+   - File: `utils/storage.py:306, 398, 554`
+   - Added whitelist validation: `ALLOWED_LEAD_FIELDS`, `ALLOWED_CAMPAIGN_FIELDS`, `ALLOWED_AGENT_FIELDS`
+   - Validates kwargs.keys() before building SQL
+
+3. **Fire-and-Forget Tasks** → FIXED
+   - File: `core/voice_bot.py:507` - Added `_response_task` tracking with done_callback
+   - File: `api/media_stream.py:290-300` - Added `_pending_audio_tasks` set
+   - Tasks now tracked, exceptions logged, cleanup on stop()
+
+4. **active_calls Race Condition** → FIXED
+   - File: `api/media_stream.py:32`
+   - Created `ActiveCallsManager` class with asyncio.Lock
+   - max_calls=200 limit, TTL cleanup, capacity warnings
+
+5. **httpx Per-Request Connection** → FIXED
+   - File: `core/voice_bot.py:116`
+   - Connection pooling: shared AsyncClient, max_connections=100
+   - Timeout reduced from 30s to 5s
+
+6. **pydub Subprocess Spawn** → FIXED
+   - File: `core/voice_bot.py:133-136`
+   - Replaced pydub with miniaudio (in-process MP3 decoding)
+   - 0 subprocess spawns vs 500/sec before
+
+7. **50ms Audio Sleep Latency** → FIXED
+   - File: `core/voice_bot.py:569-576`
+   - Removed blocking sleep, use `asyncio.sleep(0)` for yield
+   - 500ms chunks with documented constants
+
+### P1 Fixes (High - Reliability / Security)
+
+8. **SQLite WAL Mode** → ENABLED
+   - File: `utils/storage.py:31`
+   - `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=30000`
+   - Thread-local connections, thread-safe singleton
+
+9. **Webhook Signature Validation** → ADDED
+   - File: `api/webhooks.py`
+   - HMAC-SHA1 validation of X-SignalWire-Signature
+   - Configurable via `WEBHOOK_SIGNATURE_VALIDATION` flag
+
+10. **Graceful Shutdown** → IMPLEMENTED
+    - File: `api/server.py` - Lifespan context manager
+    - File: `core/dialer.py:929-953` - 30s wait for active calls
+    - Deployments no longer drop calls
+
+11. **Lead Queue O(n)** → FIXED
+    - File: `core/dialer.py:139-140`
+    - Replaced List with heapq per-campaign
+    - O(log n) insert/remove vs O(n) before
+
+12. **Unbounded History** → FIXED
+    - File: `core/voice_bot.py:286, 391` - deque(maxlen=N)
+    - File: `core/dialer.py:149-150` - deque for stats
+    - Token-aware LLM history trimming
+
+## AGENTS CONFIGURATION
+
+### Agent 1: Ava
+- ID: 1
+- Voice: en_US-kathleen-low
+- Speed: 1.1, Pitch: 1.1
+
+### Agent 2: Ava 2
+- ID: 2
+- Voice: en-US-AvaNeural
+- Speed: 1.2, Pitch: 0.7
+- Aggressive MCA pre-approval script
+
+## AVAILABLE EDGE TTS VOICES
+```
+en-US-AvaNeural, en-US-AndrewNeural, en-US-EmmaNeural,
+en-US-BrianNeural, en-US-JennyNeural, en-US-GuyNeural,
+en-US-AriaNeural, en-US-DavisNeural, en-US-JaneNeural,
+en-US-JasonNeural, en-US-SaraNeural, en-US-TonyNeural,
+en-US-NancyNeural, en-US-AmberNeural, en-US-AshleyNeural,
+en-US-CoraNeural, en-US-ElizabethNeural
+```
+
+## NGINX CONFIGURATION
+
+Location: `/etc/nginx/sites-available/dialer`
+
+Key routes:
+- `/` → Streamlit (8501)
+- `/health` → API (8082)
+- `/voice/*` → API (8082)
+- `/media/*` → API (8082) with WebSocket upgrade
+- `/tts/*` → Edge TTS Docker (5050)
+
+## COMMON OPERATIONS
+
+### Restart Services
+```bash
+sudo systemctl restart dialer.service dashboard.service
+```
+
+### View Logs
+```bash
+sudo journalctl -fu dialer.service
+sudo journalctl -fu dashboard.service
+```
+
+### Check Health
+```bash
+curl https://dialer.ringai.us/health
+# {"status":"healthy","active_calls":0,"signalwire_configured":true}
+```
+
+### Sync Code to EC2
+```bash
+rsync -avz -e "ssh -i 'keypair.pem'" /home/ubuntu/Desktop/sonus/sonus_ai/core/ ubuntu@3.139.66.238:/opt/dialer/core/
+rsync -avz -e "ssh -i 'keypair.pem'" /home/ubuntu/Desktop/sonus/sonus_ai/api/ ubuntu@3.139.66.238:/opt/dialer/api/
+rsync -avz -e "ssh -i 'keypair.pem'" /home/ubuntu/Desktop/sonus/sonus_ai/utils/ ubuntu@3.139.66.238:/opt/dialer/utils/
+```
+
+### Test TTS
+```bash
+curl -s http://localhost:5050/v1/audio/speech -X POST \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tts-1","input":"Hello world","voice":"en-US-AvaNeural"}' \
+  -o test.mp3
+```
+
+## PERFORMANCE TARGETS
+
+| Metric | Target | Current |
+|--------|--------|---------|
+| Max concurrent calls | 200+ | 200 (capped) |
+| First-word latency | <500ms | ~400ms |
+| Audio playback overhead | <5% | ~0% |
+| Memory per call | <50MB | ~40MB |
+| CPU per call | <5% | ~3% |
+
+## KNOWN ISSUES / TODO
+
+1. Browser test "Connecting..." issue - may need `synthesize_mp3` method
+2. Some Piper voices not working (using Edge TTS instead)
+3. Need load testing at 100+ concurrent calls
+4. Consider PostgreSQL for production scale
+
+## SIGNALWIRE CONFIGURATION
+
+Set in `.env`:
+```
+SIGNALWIRE_PROJECT_ID=xxx
+SIGNALWIRE_TOKEN=xxx
+SIGNALWIRE_SPACE=xxx
+SIGNALWIRE_SPACE_URL=https://xxx.signalwire.com
+MASTER_NUMBER=+1xxxxx
+WEBHOOK_BASE_URL=https://dialer.ringai.us
+GROQ_API_KEY=xxx
+DEEPGRAM_API_KEY=xxx
+```
+
+================================================================================
+END PROJECT DOCUMENTATION
+================================================================================

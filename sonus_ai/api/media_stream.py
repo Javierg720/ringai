@@ -1,0 +1,775 @@
+"""
+WebSocket handler for SignalWire media stream.
+
+Bridges SignalWire audio to the Bot class by handling:
+- WebSocket connections for real-time audio streaming
+- Audio format conversion (mulaw <-> linear16 PCM)
+- Bot lifecycle management per call
+"""
+
+import asyncio
+import audioop
+import base64
+import json
+import logging
+import os
+import time
+from typing import Dict, Optional, Tuple
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
+
+# Use new modular VoiceBot
+from core.voice_bot import VoiceBot, create_voice_bot, BotState
+from utils.config import get_config
+
+# Configure logging
+logger = logging.getLogger(__name__)
+
+# Router for media stream endpoints
+router = APIRouter()
+
+
+class MaxCallsExceededError(Exception):
+    """Raised when attempting to add a call beyond the maximum limit."""
+
+    pass
+
+
+class ActiveCallsManager:
+    """
+    Thread-safe manager for active calls with capacity limits and TTL cleanup.
+
+    Provides:
+    - asyncio.Lock for all operations (coroutine-safe)
+    - Maximum concurrent calls limit to prevent memory exhaustion
+    - TTL-based cleanup for zombie calls
+    - Capacity warnings when approaching limits
+    """
+
+    DEFAULT_MAX_CALLS = 200
+    DEFAULT_TTL_SECONDS = 3600  # 1 hour max call duration
+    WARNING_THRESHOLD = 0.8  # Warn at 80% capacity
+
+    def __init__(
+        self, max_calls: int = DEFAULT_MAX_CALLS, ttl_seconds: int = DEFAULT_TTL_SECONDS
+    ):
+        self._calls: Dict[
+            str, Tuple[VoiceBot, float]
+        ] = {}  # call_sid -> (VoiceBot, start_time)
+        self._lock = asyncio.Lock()
+        self._max_calls = max_calls
+        self._ttl_seconds = ttl_seconds
+        self._warned_capacity = False
+
+    async def add(self, call_sid: str, bot: VoiceBot) -> None:
+        """
+        Add a call to the active calls registry.
+
+        Args:
+            call_sid: Unique call identifier
+            bot: VoiceBot instance for the call
+
+        Raises:
+            MaxCallsExceededError: If max concurrent calls limit reached
+        """
+        async with self._lock:
+            # Check capacity before adding
+            current_count = len(self._calls)
+
+            if current_count >= self._max_calls:
+                logger.error(
+                    f"Max concurrent calls limit reached ({self._max_calls}). "
+                    f"Rejecting call {call_sid}"
+                )
+                raise MaxCallsExceededError(
+                    f"Maximum concurrent calls ({self._max_calls}) exceeded"
+                )
+
+            # Warn if approaching capacity
+            capacity_ratio = (current_count + 1) / self._max_calls
+            if capacity_ratio >= self.WARNING_THRESHOLD and not self._warned_capacity:
+                logger.warning(
+                    f"Approaching max call capacity: {current_count + 1}/{self._max_calls} "
+                    f"({capacity_ratio:.0%})"
+                )
+                self._warned_capacity = True
+            elif capacity_ratio < self.WARNING_THRESHOLD:
+                self._warned_capacity = False
+
+            # Add the call with timestamp
+            self._calls[call_sid] = (bot, time.time())
+            logger.info(
+                f"Added call {call_sid} to active calls. "
+                f"Current count: {len(self._calls)}/{self._max_calls}"
+            )
+
+    async def remove(self, call_sid: str) -> Optional[VoiceBot]:
+        """
+        Remove a call from active calls registry.
+
+        This is safe to call even if the call doesn't exist.
+
+        Args:
+            call_sid: Unique call identifier
+
+        Returns:
+            The removed VoiceBot instance, or None if not found
+        """
+        async with self._lock:
+            entry = self._calls.pop(call_sid, None)
+            if entry:
+                bot, start_time = entry
+                duration = time.time() - start_time
+                logger.info(
+                    f"Removed call {call_sid} from active calls. "
+                    f"Duration: {duration:.1f}s. "
+                    f"Remaining: {len(self._calls)}/{self._max_calls}"
+                )
+                return bot
+            else:
+                logger.debug(
+                    f"Call {call_sid} not found in active calls (already removed)"
+                )
+                return None
+
+    async def get(self, call_sid: str) -> Optional[VoiceBot]:
+        """
+        Get a VoiceBot by call_sid without removing it.
+
+        Args:
+            call_sid: Unique call identifier
+
+        Returns:
+            VoiceBot instance or None if not found
+        """
+        async with self._lock:
+            entry = self._calls.get(call_sid)
+            return entry[0] if entry else None
+
+    async def count(self) -> int:
+        """Get the current number of active calls."""
+        async with self._lock:
+            return len(self._calls)
+
+    def count_sync(self) -> int:
+        """Get the current number of active calls (non-async, for compatibility)."""
+        return len(self._calls)
+
+    async def get_all(self) -> Dict[str, VoiceBot]:
+        """Get a copy of all active calls (without timestamps)."""
+        async with self._lock:
+            return {sid: entry[0] for sid, entry in self._calls.items()}
+
+    def get_all_sync(self) -> Dict[str, VoiceBot]:
+        """Get a copy of all active calls (non-async, for compatibility)."""
+        return {sid: entry[0] for sid, entry in self._calls.items()}
+
+    async def cleanup_expired(self) -> int:
+        """
+        Remove calls that have exceeded the TTL.
+
+        Returns:
+            Number of expired calls removed
+        """
+        async with self._lock:
+            now = time.time()
+            expired = [
+                (sid, bot)
+                for sid, (bot, start_time) in self._calls.items()
+                if now - start_time > self._ttl_seconds
+            ]
+
+            for sid, bot in expired:
+                del self._calls[sid]
+                logger.warning(
+                    f"Removed expired call {sid} (exceeded TTL of {self._ttl_seconds}s)"
+                )
+                # Attempt to stop the bot, but don't block on errors
+                try:
+                    asyncio.create_task(bot.stop())
+                except Exception as e:
+                    logger.error(f"Error stopping expired bot {sid}: {e}")
+
+            if expired:
+                logger.info(f"Cleaned up {len(expired)} expired calls")
+
+            return len(expired)
+
+    async def contains(self, call_sid: str) -> bool:
+        """Check if a call exists in active calls."""
+        async with self._lock:
+            return call_sid in self._calls
+
+    async def force_cleanup_all(self) -> None:
+        """
+        Force cleanup all active calls during shutdown.
+
+        Used during graceful shutdown when the timeout is exceeded.
+        Stops all bots and clears the active calls dictionary.
+        """
+        async with self._lock:
+            call_count = len(self._calls)
+            if call_count == 0:
+                return
+
+            logger.warning(f"Force cleanup initiated for {call_count} active call(s)")
+
+            cleanup_tasks = []
+            for call_sid, (bot, _) in list(self._calls.items()):
+                try:
+                    logger.info(f"Force stopping call {call_sid}")
+                    cleanup_tasks.append(bot.stop())
+                except Exception as e:
+                    logger.error(f"Error initiating cleanup for call {call_sid}: {e}")
+
+            # Wait for all cleanup tasks with a short timeout
+            if cleanup_tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*cleanup_tasks, return_exceptions=True),
+                        timeout=5.0,
+                    )
+                except asyncio.TimeoutError:
+                    logger.error("Force cleanup timed out after 5 seconds")
+
+            # Clear all remaining calls
+            self._calls.clear()
+            logger.info("Force cleanup complete - all calls cleared")
+
+
+# Global thread-safe active calls manager
+active_calls_manager = ActiveCallsManager()
+
+
+class MediaStreamHandler:
+    """Handles a single SignalWire media stream connection."""
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        call_sid: str,
+        agent_id: str = None,
+        lead_name: str = None,
+        call_type: str = "human",
+        to_number: str = None,
+    ):
+        self.websocket = websocket
+        self.call_sid = call_sid
+        self.agent_id = agent_id
+        self.lead_name = lead_name
+        self.call_type = (
+            call_type  # "human" or "voicemail" - controls if SMS can be sent
+        )
+        self.to_number = to_number  # Destination phone number for SMS
+        self.bot: Optional[VoiceBot] = None
+        self.stream_sid: Optional[str] = None
+        self.is_active = False
+        self.keepalive_task: Optional[asyncio.Task] = None
+        # Track pending audio tasks to prevent GC during execution
+        self._pending_audio_tasks: set[asyncio.Task] = set()
+        # Track if we successfully added to active_calls_manager
+        self._registered_in_manager = False
+
+    def _extract_greeting(self, prompt: str, lead_name: str = "there") -> Optional[str]:
+        """
+        Extract initial greeting from agent prompt.
+
+        Looks for patterns like:
+        - GREETING: "text here"
+        - GREETING (only say once): "text here"
+        - GREETING:\n"text here"
+
+        Args:
+            prompt: The full system prompt
+            lead_name: Lead name for variable replacement
+
+        Returns:
+            Extracted greeting text or None
+        """
+        import re
+
+        # Pattern to match GREETING section with quoted text
+        patterns = [
+            # GREETING: "text" or GREETING (anything): "text"
+            r'GREETING[^:]*:\s*["\']([^"\']+)["\']',
+            # GREETING:\n"text" (multiline)
+            r'GREETING[^:]*:\s*\n\s*["\']([^"\']+)["\']',
+        ]
+
+        for pattern in patterns:
+            match = re.search(pattern, prompt, re.IGNORECASE | re.DOTALL)
+            if match:
+                greeting = match.group(1).strip()
+                # Replace any remaining variables
+                greeting = greeting.replace("{{first_name}}", lead_name)
+                greeting = greeting.replace("{{lead_name}}", lead_name)
+                return greeting
+
+        return None
+
+    async def send_keepalive(self):
+        """Send empty media packet every 3s to prevent SignalWire timeout."""
+        while self.is_active:
+            await asyncio.sleep(3)
+            try:
+                if (
+                    self.websocket.client_state == WebSocketState.CONNECTED
+                    and self.stream_sid
+                ):
+                    await self.websocket.send_text(
+                        json.dumps(
+                            {
+                                "event": "media",
+                                "streamSid": self.stream_sid,
+                                "media": {"payload": ""},
+                            }
+                        )
+                    )
+            except Exception:
+                break
+
+    async def handle_start_event(self, message: dict):
+        """
+        Handle 'start' event from SignalWire.
+
+        Initializes the stream and creates a Bot instance with agent's prompt.
+        """
+        start_data = message.get("start", {})
+        self.stream_sid = start_data.get("streamSid")
+        media_format = start_data.get("mediaFormat", {})
+
+        logger.info(
+            f"Stream started for call {self.call_sid}: "
+            f"streamSid={self.stream_sid}, "
+            f"encoding={media_format.get('encoding')}, "
+            f"sampleRate={media_format.get('sampleRate')}, "
+            f"channels={media_format.get('channels')}, "
+            f"agent_id={self.agent_id}"
+        )
+
+        # Load agent settings if agent_id is provided
+        system_prompt = None
+        initial_greeting = None
+        agent_settings = {}
+        if self.agent_id:
+            try:
+                from utils.storage import get_db
+
+                db = get_db()
+                agent = db.get_agent(self.agent_id)
+                if agent:
+                    # Load prompt
+                    if agent.get("prompt"):
+                        system_prompt = agent["prompt"]
+                        # Replace variables in prompt
+                        lead_name = self.lead_name or "there"
+                        system_prompt = system_prompt.replace(
+                            "{{first_name}}", lead_name
+                        )
+                        system_prompt = system_prompt.replace(
+                            "{{lead_name}}", lead_name
+                        )
+
+                        # Extract greeting from prompt if it has a GREETING section
+                        initial_greeting = self._extract_greeting(
+                            system_prompt, lead_name
+                        )
+                        if initial_greeting:
+                            logger.info(
+                                f"Extracted greeting: {initial_greeting[:60]}..."
+                            )
+
+                    # Load other agent settings
+                    agent_settings = {
+                        "voice_model": agent.get("voice_model"),
+                        "speed": agent.get("speed", 1.0),
+                        "pitch": agent.get("pitch", 1.0),
+                        "temperature": agent.get("temperature", 0.7),
+                        "interrupt_sensitivity": agent.get(
+                            "interrupt_sensitivity", 0.5
+                        ),
+                        "vm_message": agent.get("vm_message"),
+                    }
+                    logger.info(
+                        f"Loaded settings from agent {agent.get('name', self.agent_id)}: speed={agent_settings['speed']}, temp={agent_settings['temperature']}"
+                    )
+                else:
+                    logger.warning(f"Agent {self.agent_id} not found")
+                    # Use default sales prompt when agent not found
+                    from utils.prompts import get_default_prompt, render_prompt
+
+                    lead_name = self.lead_name or "there"
+                    system_prompt = render_prompt(
+                        get_default_prompt("sales"),
+                        {"first_name": lead_name, "name": lead_name},
+                    )
+                    initial_greeting = (
+                        f"{lead_name}? Glad I caught you — Ava, Fund Express!"
+                    )
+            except Exception as e:
+                logger.error(f"Failed to load agent {self.agent_id}: {e}")
+
+        # Create Bot instance for this call
+        try:
+            config = get_config()
+
+            # Get Edge TTS voice from agent settings (new) or fall back to Piper path
+            edge_voice = None
+            piper_model_path = config.PIPER_MODEL_PATH
+
+            if agent_settings.get("voice_model"):
+                voice_model = agent_settings["voice_model"]
+
+                # Check if it's an Edge TTS voice (starts with en-US-)
+                if voice_model.startswith("en-US-"):
+                    edge_voice = voice_model
+                    logger.info(f"Using Edge TTS voice: {edge_voice}")
+                else:
+                    # Legacy Piper voice - build path
+                    custom_model_path = (
+                        f"/home/ubuntu/Desktop/sonus/sonus_ai/models/{voice_model}.onnx"
+                    )
+                    import os
+
+                    if os.path.exists(custom_model_path):
+                        piper_model_path = custom_model_path
+                        logger.info(f"Using Piper voice model: {voice_model}")
+                    else:
+                        logger.warning(
+                            f"Piper model not found: {custom_model_path}, using Edge TTS default"
+                        )
+                        edge_voice = "en-US-AvaNeural"  # Default to Edge TTS
+
+            # Add edge_voice to agent_settings for bot to use
+            if edge_voice:
+                agent_settings["edge_voice"] = edge_voice
+                agent_settings["voice_model"] = edge_voice
+
+            # Create new modular VoiceBot
+            self.bot = await create_voice_bot(
+                bot_id=self.call_sid,
+                groq_api_key=config.GROQ_API_KEY,
+                deepgram_api_key=config.DEEPGRAM_API_KEY,
+                system_prompt=system_prompt,
+                on_audio_output=self._sync_audio_output,
+                agent_settings=agent_settings,
+            )
+
+            # Register with thread-safe manager (may raise MaxCallsExceededError)
+            try:
+                await active_calls_manager.add(self.call_sid, self.bot)
+                self._registered_in_manager = True
+            except MaxCallsExceededError:
+                # Clean up the bot we just created since we can't accept the call
+                await self.bot.stop()
+                self.bot = None
+                raise
+
+            self.is_active = True
+            logger.info(
+                f"VoiceBot created for call {self.call_sid} with custom prompt: {bool(system_prompt)}, call_type={self.call_type}"
+            )
+
+            # Start keep-alive task to prevent SignalWire timeout
+            self.keepalive_task = asyncio.create_task(self.send_keepalive())
+
+            # Start the bot (STT + initial greeting)
+            await self.bot.start(initial_greeting=initial_greeting)
+            logger.info(f"VoiceBot connected and started for call {self.call_sid}")
+        except MaxCallsExceededError:
+            logger.error(
+                f"Call {self.call_sid} rejected: max concurrent calls exceeded"
+            )
+            raise
+        except Exception as e:
+            logger.error(f"Failed to create bot for call {self.call_sid}: {e}")
+            raise
+
+    async def handle_media_event(self, message: dict):
+        """
+        Handle 'media' event from SignalWire.
+
+        Perfect mulaw 8kHz → linear16 16kHz conversion. Zero static.
+        """
+        if not self.bot or not self.is_active:
+            return
+
+        media_data = message.get("media", {})
+        payload = media_data.get("payload")
+
+        if not payload:
+            return  # Empty payloads are normal
+
+        try:
+            # Decode base64 mulaw audio
+            audio_bytes = base64.b64decode(payload)
+
+            # Feed to bot - it handles mulaw->linear16 conversion
+            await self.bot.process_audio(audio_bytes)
+
+        except Exception as e:
+            logger.error(f"Audio processing error: {e}")
+
+    async def handle_stop_event(self, message: dict):
+        """
+        Handle 'stop' event from SignalWire.
+
+        Cleans up the Bot instance and stream.
+        """
+        logger.info(f"Stream stopped for call {self.call_sid}")
+        self.is_active = False
+        await self.cleanup()
+
+    def _sync_audio_output(self, pcm_chunk: bytes):
+        """Sync wrapper to schedule async audio output."""
+        task = asyncio.create_task(self.on_bot_audio_output(pcm_chunk))
+        # Store task reference to prevent GC during execution
+        self._pending_audio_tasks.add(task)
+        # Add done callback for cleanup and error logging
+        task.add_done_callback(self._on_audio_task_done)
+
+    def _on_audio_task_done(self, task: asyncio.Task):
+        """Callback to handle audio task completion, cleanup, and log any exceptions."""
+        # Remove from pending set
+        self._pending_audio_tasks.discard(task)
+        # Log any exceptions
+        try:
+            exc = task.exception()
+            if exc is not None:
+                logger.error(f"Audio send task failed for {self.call_sid}: {exc}")
+        except asyncio.CancelledError:
+            logger.debug(f"Audio task cancelled for {self.call_sid}")
+        except asyncio.InvalidStateError:
+            pass
+
+    async def on_bot_audio_output(self, mulaw_chunk: bytes):
+        """
+        Callback for Bot audio output.
+
+        Receives mulaw audio directly from bot and sends to SignalWire.
+
+        Args:
+            mulaw_chunk: Mulaw audio bytes (already converted by bot)
+        """
+        if self.websocket.client_state != WebSocketState.CONNECTED:
+            logger.error(
+                f"WebSocket NOT CONNECTED (state: {self.websocket.client_state}) "
+                f"- DROPPING audio chunk for call {self.call_sid}"
+            )
+            return
+
+        if not self.stream_sid:
+            logger.error(
+                f"stream_sid not set - cannot send audio for call {self.call_sid}"
+            )
+            return
+
+        try:
+            # Encode mulaw to base64 (no conversion needed - bot sends mulaw)
+            payload = base64.b64encode(mulaw_chunk).decode("utf-8")
+
+            # Create SignalWire media message
+            media_message = {
+                "event": "media",
+                "streamSid": self.stream_sid,
+                "media": {"payload": payload},
+            }
+
+            # Send to SignalWire
+            await self.websocket.send_text(json.dumps(media_message))
+            logger.debug(
+                f"Sent {len(mulaw_chunk)}B mulaw "
+                f"(stream: {self.stream_sid}, call: {self.call_sid})"
+            )
+
+        except Exception as e:
+            logger.error(f"Error sending audio output for call {self.call_sid}: {e}")
+
+    async def cleanup(self):
+        """
+        Clean up Bot instance and remove from active calls.
+
+        CRITICAL: Remove from active_calls FIRST to prevent memory leaks.
+        Even if bot.stop() fails, we must remove the reference to allow GC.
+        """
+        self.is_active = False  # Stop keepalive loop
+
+        # FIRST: Remove from active calls manager to prevent memory leak
+        # This MUST happen before any other cleanup that could fail
+        if self._registered_in_manager:
+            try:
+                await active_calls_manager.remove(self.call_sid)
+            except Exception as e:
+                logger.error(f"Error removing call {self.call_sid} from manager: {e}")
+            finally:
+                self._registered_in_manager = False
+
+        # Cancel keepalive task
+        if self.keepalive_task:
+            self.keepalive_task.cancel()
+            try:
+                await self.keepalive_task
+            except asyncio.CancelledError:
+                pass
+            self.keepalive_task = None
+
+        # Cancel all pending audio tasks to prevent orphaned coroutines
+        if self._pending_audio_tasks:
+            logger.info(
+                f"Cancelling {len(self._pending_audio_tasks)} pending audio tasks for {self.call_sid}"
+            )
+            for task in list(self._pending_audio_tasks):
+                if not task.done():
+                    task.cancel()
+            # Wait for all tasks to complete cancellation
+            if self._pending_audio_tasks:
+                await asyncio.gather(*self._pending_audio_tasks, return_exceptions=True)
+            self._pending_audio_tasks.clear()
+
+        # Stop the bot (this can fail, but we've already removed from active_calls)
+        if self.bot:
+            try:
+                await self.bot.stop()
+                logger.info(f"Bot cleaned up for call {self.call_sid}")
+            except Exception as e:
+                logger.error(f"Error cleaning up bot for call {self.call_sid}: {e}")
+            finally:
+                self.bot = None
+
+    async def process_message(self, message: dict):
+        """
+        Process incoming SignalWire message.
+
+        Routes to appropriate handler based on event type.
+        """
+        event = message.get("event")
+
+        if event == "start":
+            await self.handle_start_event(message)
+        elif event == "media":
+            await self.handle_media_event(message)
+        elif event == "stop":
+            await self.handle_stop_event(message)
+        else:
+            logger.warning(f"Unknown event type: {event} for call {self.call_sid}")
+
+
+@router.websocket("/stream/{call_sid}")
+async def media_stream_endpoint(
+    websocket: WebSocket,
+    call_sid: str,
+    agent_id: str = None,
+    lead_name: str = None,
+    call_type: str = "human",
+    to_number: str = None,
+):
+    """
+    WebSocket endpoint for SignalWire media stream.
+
+    Args:
+        websocket: FastAPI WebSocket connection
+        call_sid: Unique call identifier from SignalWire
+        agent_id: Optional agent ID for custom prompt
+        lead_name: Optional lead name for prompt variables
+        call_type: "human" or "voicemail" - controls if SMS links can be sent
+        to_number: Destination phone number for SMS
+    """
+    await websocket.accept()
+    logger.info(
+        f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, call_type={call_type}, to_number={to_number}"
+    )
+
+    handler = MediaStreamHandler(
+        websocket,
+        call_sid,
+        agent_id=agent_id,
+        lead_name=lead_name,
+        call_type=call_type,
+        to_number=to_number,
+    )
+
+    try:
+        while True:
+            # Receive message from SignalWire
+            try:
+                data = await websocket.receive_text()
+            except WebSocketDisconnect:
+                logger.info(f"WebSocket disconnected for call {call_sid}")
+                break
+
+            # Parse JSON message
+            try:
+                message = json.loads(data)
+            except json.JSONDecodeError as e:
+                logger.error(f"Invalid JSON received for call {call_sid}: {e}")
+                continue
+
+            # Process message
+            try:
+                await handler.process_message(message)
+            except MaxCallsExceededError:
+                # Close the websocket gracefully when at capacity
+                logger.warning(f"Closing websocket for {call_sid}: max calls exceeded")
+                break
+            except Exception as e:
+                logger.error(f"Error processing message for call {call_sid}: {e}")
+                # Continue processing other messages
+
+    except Exception as e:
+        logger.error(f"Unexpected error in media stream for call {call_sid}: {e}")
+
+    finally:
+        # Cleanup on disconnect
+        await handler.cleanup()
+
+        # Close WebSocket if still open
+        if websocket.client_state == WebSocketState.CONNECTED:
+            try:
+                await websocket.close()
+            except Exception as e:
+                logger.error(f"Error closing WebSocket for call {call_sid}: {e}")
+
+        logger.info(f"WebSocket connection closed for call {call_sid}")
+
+
+def get_active_call_count() -> int:
+    """Get the number of currently active calls."""
+    return active_calls_manager.count_sync()
+
+
+def get_active_calls() -> Dict[str, VoiceBot]:
+    """Get dictionary of active calls."""
+    return active_calls_manager.get_all_sync()
+
+
+async def get_active_call_count_async() -> int:
+    """Get the number of currently active calls (async version)."""
+    return await active_calls_manager.count()
+
+
+async def get_active_calls_async() -> Dict[str, VoiceBot]:
+    """Get dictionary of active calls (async version)."""
+    return await active_calls_manager.get_all()
+
+
+async def force_cleanup_all_calls():
+    """
+    Force cleanup all active calls during shutdown.
+
+    Used during graceful shutdown when the timeout is exceeded.
+    Stops all bots and clears the active calls dictionary.
+    """
+    await active_calls_manager.force_cleanup_all()
+
+
+async def cleanup_expired_calls() -> int:
+    """
+    Remove calls that have exceeded the TTL.
+
+    Should be called periodically (e.g., every 5 minutes) to clean up zombie calls.
+
+    Returns:
+        Number of expired calls removed
+    """
+    return await active_calls_manager.cleanup_expired()

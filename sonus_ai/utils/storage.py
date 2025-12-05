@@ -1,0 +1,998 @@
+"""
+Database storage management for Sonus AI.
+Provides SQLite database operations and CRUD methods for all tables.
+"""
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+import json
+
+
+# Whitelist of allowed fields for UPDATE operations to prevent SQL injection
+# These must match the actual column names in the database schema
+ALLOWED_LEAD_FIELDS: FrozenSet[str] = frozenset(
+    {
+        "phone",
+        "firstname",
+        "lastname",
+        "name",
+        "email",
+        "company",
+        "address1",
+        "city",
+        "state",
+        "zip",
+        "data_source",
+        "campaign_id",
+        "status",
+        "attempts",
+        "last_called",
+    }
+)
+
+ALLOWED_CAMPAIGN_FIELDS: FrozenSet[str] = frozenset(
+    {
+        "name",
+        "status",
+        "bot_count",
+        "ratio",
+        "agent_id",
+        "total_calls",
+        "answered",
+        "converted",
+    }
+)
+
+ALLOWED_AGENT_FIELDS: FrozenSet[str] = frozenset(
+    {
+        "name",
+        "prompt",
+        "voice_model",
+        "speed",
+        "pitch",
+        "temperature",
+        "interrupt_sensitivity",
+        "vm_message",
+    }
+)
+
+
+def _validate_fields(
+    fields: set, allowed_fields: FrozenSet[str], table_name: str
+) -> None:
+    """Validate that all field names are in the allowed whitelist.
+
+    Args:
+        fields: Set of field names to validate
+        allowed_fields: Whitelist of allowed field names
+        table_name: Name of the table (for error messages)
+
+    Raises:
+        ValueError: If any field is not in the whitelist
+    """
+    invalid_fields = fields - allowed_fields
+    if invalid_fields:
+        raise ValueError(
+            f"Invalid field(s) for {table_name} table: {', '.join(sorted(invalid_fields))}. "
+            f"Allowed fields: {', '.join(sorted(allowed_fields))}"
+        )
+
+
+class DatabaseManager:
+    """Manages SQLite database operations for Sonus AI."""
+
+    DB_PATH = Path(__file__).parent.parent / "data" / "sonus.db"
+
+    def __init__(self):
+        """Initialize database manager and ensure database exists."""
+        self.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        # Thread-local storage for connection reuse within same thread
+        self._local = threading.local()
+        self.init_db()
+
+    def _get_thread_connection(self) -> sqlite3.Connection:
+        """Get or create a connection for the current thread.
+
+        Returns:
+            sqlite3.Connection: Thread-local database connection with WAL mode enabled
+        """
+        conn = getattr(self._local, "connection", None)
+        if conn is None:
+            # Create new connection for this thread
+            # check_same_thread=False allows connection to be used across async contexts
+            conn = sqlite3.connect(
+                str(self.DB_PATH),
+                check_same_thread=False,
+                timeout=30.0,  # 30 second timeout for acquiring locks
+            )
+            conn.row_factory = sqlite3.Row  # Enable column access by name
+
+            # Enable WAL mode for concurrent read/write access
+            # WAL allows readers and writers to operate concurrently
+            conn.execute("PRAGMA journal_mode=WAL")
+
+            # Set busy timeout to 30 seconds before giving up on locked database
+            conn.execute("PRAGMA busy_timeout=30000")
+
+            # Store in thread-local storage for reuse
+            self._local.connection = conn
+        return conn
+
+    @contextmanager
+    def get_connection(self):
+        """Get database connection with context manager.
+
+        Uses thread-local connections with WAL mode for concurrent access.
+        Connections are reused within the same thread.
+
+        Yields:
+            sqlite3.Connection: Database connection
+        """
+        conn = self._get_thread_connection()
+        try:
+            yield conn
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            raise e
+        # Note: Connection is NOT closed here - it's reused within the thread
+
+    def init_db(self):
+        """Initialize database schema if tables don't exist."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Leads table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS leads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone TEXT NOT NULL UNIQUE,
+                    firstname TEXT,
+                    lastname TEXT,
+                    name TEXT,
+                    email TEXT,
+                    company TEXT,
+                    address1 TEXT,
+                    city TEXT,
+                    state TEXT,
+                    zip TEXT,
+                    data_source TEXT,
+                    campaign_id INTEGER,
+                    status TEXT DEFAULT 'new',
+                    attempts INTEGER DEFAULT 0,
+                    last_called TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (campaign_id) REFERENCES campaigns(id)
+                )
+            """)
+
+            # Add columns if they don't exist (migration for existing databases)
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN firstname TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN lastname TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN company TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN address1 TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN city TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN state TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN zip TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE leads ADD COLUMN data_source TEXT")
+            except sqlite3.OperationalError:
+                pass
+
+            # Campaigns table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS campaigns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    status TEXT DEFAULT 'paused',
+                    bot_count INTEGER DEFAULT 1,
+                    ratio REAL DEFAULT 1.0,
+                    agent_id INTEGER,
+                    total_calls INTEGER DEFAULT 0,
+                    answered INTEGER DEFAULT 0,
+                    converted INTEGER DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (agent_id) REFERENCES agents(id)
+                )
+            """)
+
+            # Add agent_id column to campaigns if it doesn't exist
+            try:
+                cursor.execute(
+                    "ALTER TABLE campaigns ADD COLUMN agent_id INTEGER REFERENCES agents(id)"
+                )
+            except sqlite3.OperationalError:
+                pass
+
+            # Call history table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS call_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lead_id INTEGER,
+                    campaign_id INTEGER,
+                    bot_id INTEGER,
+                    phone TEXT NOT NULL,
+                    duration INTEGER DEFAULT 0,
+                    disposition TEXT,
+                    recording_path TEXT,
+                    transcript TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (lead_id) REFERENCES leads(id),
+                    FOREIGN KEY (campaign_id) REFERENCES campaigns(id),
+                    FOREIGN KEY (bot_id) REFERENCES agents(id)
+                )
+            """)
+
+            # Agents table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS agents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    prompt TEXT NOT NULL,
+                    voice_model TEXT DEFAULT 'alloy',
+                    speed REAL DEFAULT 1.0,
+                    pitch REAL DEFAULT 1.0,
+                    temperature REAL DEFAULT 0.7,
+                    interrupt_sensitivity REAL DEFAULT 0.5,
+                    vm_message TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # DNC (Do Not Call) list table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS dnc_list (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone TEXT NOT NULL UNIQUE,
+                    reason TEXT,
+                    added_by TEXT DEFAULT 'system',
+                    added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Add added_by column if it doesn't exist (migration)
+            try:
+                cursor.execute(
+                    "ALTER TABLE dnc_list ADD COLUMN added_by TEXT DEFAULT 'system'"
+                )
+            except sqlite3.OperationalError:
+                pass
+
+            # Opt-outs tracking table (for TCPA compliance)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS opt_outs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone TEXT NOT NULL,
+                    transcript_snippet TEXT,
+                    detected_phrase TEXT,
+                    call_id TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Compliance violations log table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS compliance_violations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    phone TEXT NOT NULL,
+                    violation_type TEXT NOT NULL,
+                    violation_reason TEXT,
+                    call_id TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Call dispositions table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS call_dispositions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id TEXT NOT NULL UNIQUE,
+                    phone TEXT NOT NULL,
+                    disposition TEXT NOT NULL,
+                    reason TEXT,
+                    duration_seconds INTEGER DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # Settings table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+
+            # Create indexes for performance
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_phone ON leads(phone)")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_leads_campaign ON leads(campaign_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_call_history_lead ON call_history(lead_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_call_history_campaign ON call_history(campaign_id)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_dnc_phone ON dnc_list(phone)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_opt_outs_phone ON opt_outs(phone)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_compliance_violations_phone ON compliance_violations(phone)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_compliance_violations_type ON compliance_violations(violation_type)"
+            )
+
+            conn.commit()
+
+    # ==================== LEADS CRUD ====================
+
+    def create_lead(
+        self,
+        phone: str,
+        name: Optional[str] = None,
+        email: Optional[str] = None,
+        campaign_id: Optional[int] = None,
+        firstname: Optional[str] = None,
+        lastname: Optional[str] = None,
+        company: Optional[str] = None,
+        address1: Optional[str] = None,
+        city: Optional[str] = None,
+        state: Optional[str] = None,
+        zip_code: Optional[str] = None,
+        data_source: Optional[str] = None,
+    ) -> Optional[int]:
+        """Create a new lead.
+
+        Args:
+            phone: Phone number (required, unique)
+            name: Lead full name (can be auto-generated from firstname+lastname)
+            email: Lead email
+            campaign_id: Associated campaign ID
+            firstname: First name
+            lastname: Last name
+            company: Company name
+            address1: Street address
+            city: City
+            state: State
+            zip_code: ZIP code
+            data_source: Data source identifier
+
+        Returns:
+            Lead ID if successful, None otherwise
+        """
+        # Auto-generate name from firstname + lastname if not provided
+        if not name and (firstname or lastname):
+            name = f"{firstname or ''} {lastname or ''}".strip()
+
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO leads (phone, name, email, campaign_id, firstname, lastname,
+                                      company, address1, city, state, zip, data_source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        phone,
+                        name,
+                        email,
+                        campaign_id,
+                        firstname,
+                        lastname,
+                        company,
+                        address1,
+                        city,
+                        state,
+                        zip_code,
+                        data_source,
+                    ),
+                )
+                return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+
+    def get_lead(self, lead_id: int) -> Optional[Dict[str, Any]]:
+        """Get lead by ID.
+
+        Args:
+            lead_id: Lead ID
+
+        Returns:
+            Lead data as dictionary or None if not found
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_lead_by_phone(self, phone: str) -> Optional[Dict[str, Any]]:
+        """Get lead by phone number.
+
+        Args:
+            phone: Phone number
+
+        Returns:
+            Lead data as dictionary or None if not found
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM leads WHERE phone = ?", (phone,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_all_leads(
+        self, campaign_id: Optional[int] = None, status: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Get all leads with optional filters.
+
+        Args:
+            campaign_id: Filter by campaign ID
+            status: Filter by status
+
+        Returns:
+            List of lead dictionaries
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            query = "SELECT * FROM leads WHERE 1=1"
+            params = []
+
+            if campaign_id is not None:
+                query += " AND campaign_id = ?"
+                params.append(campaign_id)
+
+            if status is not None:
+                query += " AND status = ?"
+                params.append(status)
+
+            query += " ORDER BY created_at DESC"
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_lead(self, lead_id: int, **kwargs) -> bool:
+        """Update lead fields.
+
+        Args:
+            lead_id: Lead ID
+            **kwargs: Fields to update (name, email, status, attempts, last_called, etc.)
+
+        Returns:
+            True if successful, False otherwise
+
+        Raises:
+            ValueError: If any field name is not in the allowed whitelist
+        """
+        if not kwargs:
+            return False
+
+        # Validate all field names against whitelist to prevent SQL injection
+        _validate_fields(set(kwargs.keys()), ALLOWED_LEAD_FIELDS, "leads")
+
+        fields = ", ".join([f"{k} = ?" for k in kwargs.keys()])
+        values = list(kwargs.values()) + [lead_id]
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE leads SET {fields} WHERE id = ?", values)
+            return cursor.rowcount > 0
+
+    def delete_lead(self, lead_id: int) -> bool:
+        """Delete lead by ID.
+
+        Args:
+            lead_id: Lead ID
+
+        Returns:
+            True if successful, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
+            return cursor.rowcount > 0
+
+    # ==================== CAMPAIGNS CRUD ====================
+
+    def create_campaign(
+        self,
+        name: str,
+        bot_count: int = 1,
+        ratio: float = 1.0,
+        agent_id: Optional[int] = None,
+    ) -> Optional[int]:
+        """Create a new campaign.
+
+        Args:
+            name: Campaign name (unique)
+            bot_count: Number of bots to use
+            ratio: Bot-to-lead ratio
+            agent_id: ID of agent to use for this campaign
+
+        Returns:
+            Campaign ID if successful, None otherwise
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO campaigns (name, bot_count, ratio, agent_id)
+                    VALUES (?, ?, ?, ?)
+                """,
+                    (name, bot_count, ratio, agent_id),
+                )
+                return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+
+    def get_campaign(self, campaign_id: int) -> Optional[Dict[str, Any]]:
+        """Get campaign by ID.
+
+        Args:
+            campaign_id: Campaign ID
+
+        Returns:
+            Campaign data as dictionary or None if not found
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_all_campaigns(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Get all campaigns with optional status filter.
+
+        Args:
+            status: Filter by status (active, paused, completed)
+
+        Returns:
+            List of campaign dictionaries
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if status:
+                cursor.execute(
+                    "SELECT * FROM campaigns WHERE status = ? ORDER BY created_at DESC",
+                    (status,),
+                )
+            else:
+                cursor.execute("SELECT * FROM campaigns ORDER BY created_at DESC")
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_campaign(self, campaign_id: int, **kwargs) -> bool:
+        """Update campaign fields.
+
+        Args:
+            campaign_id: Campaign ID
+            **kwargs: Fields to update
+
+        Returns:
+            True if successful, False otherwise
+
+        Raises:
+            ValueError: If any field name is not in the allowed whitelist
+        """
+        if not kwargs:
+            return False
+
+        # Validate all field names against whitelist to prevent SQL injection
+        _validate_fields(set(kwargs.keys()), ALLOWED_CAMPAIGN_FIELDS, "campaigns")
+
+        fields = ", ".join([f"{k} = ?" for k in kwargs.keys()])
+        values = list(kwargs.values()) + [campaign_id]
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE campaigns SET {fields} WHERE id = ?", values)
+            return cursor.rowcount > 0
+
+    def delete_campaign(self, campaign_id: int) -> bool:
+        """Delete campaign by ID.
+
+        Args:
+            campaign_id: Campaign ID
+
+        Returns:
+            True if successful, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
+            return cursor.rowcount > 0
+
+    # ==================== CALL HISTORY CRUD ====================
+
+    def create_call_record(
+        self,
+        phone: str,
+        lead_id: Optional[int] = None,
+        campaign_id: Optional[int] = None,
+        bot_id: Optional[int] = None,
+        duration: int = 0,
+        disposition: Optional[str] = None,
+        recording_path: Optional[str] = None,
+        transcript: Optional[str] = None,
+    ) -> Optional[int]:
+        """Create a new call history record.
+
+        Args:
+            phone: Phone number called
+            lead_id: Lead ID
+            campaign_id: Campaign ID
+            bot_id: Agent/bot ID
+            duration: Call duration in seconds
+            disposition: Call outcome (answered, no_answer, voicemail, etc.)
+            recording_path: Path to recording file
+            transcript: Call transcript
+
+        Returns:
+            Call record ID if successful, None otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO call_history
+                (lead_id, campaign_id, bot_id, phone, duration, disposition, recording_path, transcript)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+                (
+                    lead_id,
+                    campaign_id,
+                    bot_id,
+                    phone,
+                    duration,
+                    disposition,
+                    recording_path,
+                    transcript,
+                ),
+            )
+            return cursor.lastrowid
+
+    def get_call_history(
+        self,
+        campaign_id: Optional[int] = None,
+        lead_id: Optional[int] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Get call history with optional filters.
+
+        Args:
+            campaign_id: Filter by campaign ID
+            lead_id: Filter by lead ID
+            limit: Maximum number of records to return
+
+        Returns:
+            List of call history dictionaries
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            query = "SELECT * FROM call_history WHERE 1=1"
+            params = []
+
+            if campaign_id is not None:
+                query += " AND campaign_id = ?"
+                params.append(campaign_id)
+
+            if lead_id is not None:
+                query += " AND lead_id = ?"
+                params.append(lead_id)
+
+            query += " ORDER BY created_at DESC LIMIT ?"
+            params.append(limit)
+
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    # ==================== AGENTS CRUD ====================
+
+    def create_agent(
+        self,
+        name: str,
+        prompt: str,
+        voice_model: str = "alloy",
+        speed: float = 1.0,
+        pitch: float = 1.0,
+        temperature: float = 0.7,
+        interrupt_sensitivity: float = 0.5,
+        vm_message: Optional[str] = None,
+    ) -> Optional[int]:
+        """Create a new agent.
+
+        Args:
+            name: Agent name (unique)
+            prompt: Agent system prompt
+            voice_model: Voice model ID
+            speed: Speech speed multiplier
+            pitch: Voice pitch multiplier
+            temperature: LLM temperature
+            interrupt_sensitivity: Interrupt detection sensitivity
+            vm_message: Voicemail message
+
+        Returns:
+            Agent ID if successful, None otherwise
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO agents
+                    (name, prompt, voice_model, speed, pitch, temperature, interrupt_sensitivity, vm_message)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                    (
+                        name,
+                        prompt,
+                        voice_model,
+                        speed,
+                        pitch,
+                        temperature,
+                        interrupt_sensitivity,
+                        vm_message,
+                    ),
+                )
+                return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+
+    def get_agent(self, agent_id: int) -> Optional[Dict[str, Any]]:
+        """Get agent by ID.
+
+        Args:
+            agent_id: Agent ID
+
+        Returns:
+            Agent data as dictionary or None if not found
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM agents WHERE id = ?", (agent_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_all_agents(self) -> List[Dict[str, Any]]:
+        """Get all agents.
+
+        Returns:
+            List of agent dictionaries
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM agents ORDER BY created_at DESC")
+            return [dict(row) for row in cursor.fetchall()]
+
+    def update_agent(self, agent_id: int, **kwargs) -> bool:
+        """Update agent fields.
+
+        Args:
+            agent_id: Agent ID
+            **kwargs: Fields to update
+
+        Returns:
+            True if successful, False otherwise
+
+        Raises:
+            ValueError: If any field name is not in the allowed whitelist
+        """
+        if not kwargs:
+            return False
+
+        # Validate all field names against whitelist to prevent SQL injection
+        _validate_fields(set(kwargs.keys()), ALLOWED_AGENT_FIELDS, "agents")
+
+        fields = ", ".join([f"{k} = ?" for k in kwargs.keys()])
+        values = list(kwargs.values()) + [agent_id]
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"UPDATE agents SET {fields} WHERE id = ?", values)
+            return cursor.rowcount > 0
+
+    def delete_agent(self, agent_id: int) -> bool:
+        """Delete agent by ID.
+
+        Args:
+            agent_id: Agent ID
+
+        Returns:
+            True if successful, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+            return cursor.rowcount > 0
+
+    # ==================== DNC LIST CRUD ====================
+
+    def add_to_dnc(self, phone: str, reason: Optional[str] = None) -> Optional[int]:
+        """Add phone number to Do Not Call list.
+
+        Args:
+            phone: Phone number
+            reason: Reason for adding to DNC
+
+        Returns:
+            DNC record ID if successful, None otherwise
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO dnc_list (phone, reason)
+                    VALUES (?, ?)
+                """,
+                    (phone, reason),
+                )
+                return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+
+    def is_dnc(self, phone: str) -> bool:
+        """Check if phone number is on DNC list.
+
+        Args:
+            phone: Phone number to check
+
+        Returns:
+            True if on DNC list, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM dnc_list WHERE phone = ?", (phone,))
+            return cursor.fetchone() is not None
+
+    def get_dnc_list(self) -> List[Dict[str, Any]]:
+        """Get all DNC list entries.
+
+        Returns:
+            List of DNC entry dictionaries
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM dnc_list ORDER BY added_at DESC")
+            return [dict(row) for row in cursor.fetchall()]
+
+    def remove_from_dnc(self, phone: str) -> bool:
+        """Remove phone number from DNC list.
+
+        Args:
+            phone: Phone number to remove
+
+        Returns:
+            True if successful, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM dnc_list WHERE phone = ?", (phone,))
+            return cursor.rowcount > 0
+
+    # ==================== SETTINGS CRUD ====================
+
+    def set_setting(self, key: str, value: Any) -> bool:
+        """Set a configuration setting.
+
+        Args:
+            key: Setting key
+            value: Setting value (will be JSON serialized)
+
+        Returns:
+            True if successful, False otherwise
+        """
+        value_str = json.dumps(value) if not isinstance(value, str) else value
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT OR REPLACE INTO settings (key, value)
+                VALUES (?, ?)
+            """,
+                (key, value_str),
+            )
+            return cursor.rowcount > 0
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        """Get a configuration setting.
+
+        Args:
+            key: Setting key
+            default: Default value if setting not found
+
+        Returns:
+            Setting value (JSON deserialized) or default
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+            row = cursor.fetchone()
+
+            if row is None:
+                return default
+
+            try:
+                return json.loads(row[0])
+            except (json.JSONDecodeError, TypeError):
+                return row[0]
+
+    def get_all_settings(self) -> Dict[str, Any]:
+        """Get all settings as dictionary.
+
+        Returns:
+            Dictionary of all settings
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT key, value FROM settings")
+            settings = {}
+            for row in cursor.fetchall():
+                try:
+                    settings[row[0]] = json.loads(row[1])
+                except (json.JSONDecodeError, TypeError):
+                    settings[row[0]] = row[1]
+            return settings
+
+
+# Global database manager instance with thread-safe singleton
+_db_manager = None
+_db_manager_lock = threading.Lock()
+
+
+def get_db() -> DatabaseManager:
+    """Get global database manager instance (thread-safe singleton pattern).
+
+    Uses double-check locking for thread-safe lazy initialization.
+
+    Returns:
+        DatabaseManager instance
+    """
+    global _db_manager
+    # First check without lock (fast path)
+    if _db_manager is None:
+        # Acquire lock for thread-safe initialization
+        with _db_manager_lock:
+            # Double-check after acquiring lock
+            if _db_manager is None:
+                _db_manager = DatabaseManager()
+    return _db_manager
+
+
+def init_db():
+    """Initialize database (create tables if they don't exist)."""
+    get_db().init_db()

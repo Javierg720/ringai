@@ -1,0 +1,866 @@
+"""
+Sonus AI Voice Bot - Modular Architecture
+Clean, modular voice bot with swappable STT, LLM, and TTS providers.
+
+This replaces the monolithic bot.py with a cleaner design.
+"""
+
+import asyncio
+import audioop
+import io
+import json
+import logging
+import re
+import time
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+
+# Memory management constants
+MAX_CONVERSATION_TURNS = 50  # Maximum conversation turns to keep
+MAX_LLM_HISTORY_TOKENS = 4000  # Approximate max tokens for LLM history
+CHARS_PER_TOKEN = 4  # Approximate characters per token
+
+# =============================================================================
+# AUDIO PLAYBACK CONSTANTS
+# =============================================================================
+
+# Audio format for telephony: 8kHz sample rate, 8-bit mulaw (1 byte per sample)
+AUDIO_SAMPLE_RATE_HZ = 8000
+MULAW_BYTES_PER_SAMPLE = 1  # mulaw is 8-bit (1 byte per sample)
+
+# Interrupt detection interval: How often we yield to the event loop to check
+# for user interrupts during audio playback.
+#
+# Trade-offs:
+# - Smaller interval (e.g., 100ms): More responsive interrupts, but more async overhead
+# - Larger interval (e.g., 1000ms): Less overhead, but slower interrupt response
+# - 500ms is a good balance: interrupts detected within half a second, minimal overhead
+#
+# IMPORTANT: We only yield to the event loop (asyncio.sleep(0)) between chunks,
+# NOT blocking with real delays. The audio buffer is sent immediately to SignalWire
+# which handles its own playback timing. The previous implementation had a critical
+# bug: await asyncio.sleep(0.05) per 100ms chunk added 50% latency overhead,
+# causing a 10-second response to take 15 seconds.
+INTERRUPT_CHECK_INTERVAL_MS = 500
+
+# Calculate chunk size from sample rate (not magic numbers)
+# Formula: sample_rate * bytes_per_sample * interval_seconds
+# = 8000 * 1 * 0.5 = 4000 bytes per chunk (500ms of audio)
+INTERRUPT_CHECK_CHUNK_SIZE = int(
+    AUDIO_SAMPLE_RATE_HZ * MULAW_BYTES_PER_SAMPLE * INTERRUPT_CHECK_INTERVAL_MS / 1000
+)
+
+import httpx
+import numpy as np
+from scipy.signal import resample_poly
+
+log = logging.getLogger(__name__)
+
+
+# =============================================================================
+# ENUMS AND DATA CLASSES
+# =============================================================================
+
+
+class BotState(Enum):
+    """Bot conversation states"""
+
+    IDLE = "idle"
+    CONNECTED = "connected"
+    SPEAKING = "speaking"
+    LISTENING = "listening"
+    PROCESSING = "processing"
+    ENDED = "ended"
+
+
+@dataclass
+class ConversationTurn:
+    """Single conversation turn record"""
+
+    timestamp: datetime
+    speaker: str  # 'human' or 'bot'
+    text: str
+    duration_ms: float = 0.0
+
+
+@dataclass
+class CallMetrics:
+    """Performance metrics for the call"""
+
+    call_started: Optional[datetime] = None
+    call_ended: Optional[datetime] = None
+    total_turns: int = 0
+    avg_stt_latency_ms: float = 0.0
+    avg_llm_latency_ms: float = 0.0
+    avg_tts_latency_ms: float = 0.0
+    interruptions: int = 0
+
+
+@dataclass
+class BotConfig:
+    """Configuration for the voice bot"""
+
+    # API Keys
+    groq_api_key: str
+    deepgram_api_key: str
+
+    # Voice settings
+    voice: str = "en-US-AvaNeural"
+    speed: float = 1.0
+    pitch: float = 1.0
+
+    # LLM settings
+    temperature: float = 0.7
+    system_prompt: Optional[str] = None
+
+    # Behavior
+    interrupt_sensitivity: float = 1.0  # 0.0 = hard to interrupt, 1.0 = easy
+    vad_silence_ms: int = 600
+
+
+# =============================================================================
+# TTS PROVIDER - Edge TTS
+# =============================================================================
+
+
+class EdgeTTSProvider:
+    """Edge TTS via local OpenAI-compatible API."""
+
+    def __init__(self, voice="en-US-AvaNeural", rate=1.0, pitch=1.0):
+        self.voice = voice
+        self._rate = 1.2  # 20% faster
+        self._pitch = pitch
+        self.base_url = "http://localhost:5050"
+        self._client: Optional[httpx.AsyncClient] = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Lazily initialize shared HTTP client with connection pooling.
+
+        Uses connection pooling to prevent socket exhaustion at scale.
+        At 100 concurrent calls × 5 sentences = 500 requests, without pooling
+        this would exhaust the default Linux ulimit of 1024 file descriptors.
+        """
+        if self._client is None:
+            # Connection pooling: max 100 total, 20 keepalive per host
+            limits = httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=20,
+            )
+            # Shorter timeouts for real-time voice: 5s total, 2s connect
+            timeout = httpx.Timeout(
+                timeout=5.0,
+                connect=2.0,
+            )
+            self._client = httpx.AsyncClient(
+                limits=limits,
+                timeout=timeout,
+            )
+        return self._client
+
+    async def close(self):
+        """Close the HTTP client and release connections."""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    def set_voice(self, voice):
+        self.voice = voice
+
+    def set_rate(self, rate):
+        self._rate = max(0.5, min(2.0, rate))
+
+    def set_pitch(self, pitch):
+        self._pitch = max(0.5, min(2.0, pitch))
+
+    async def synthesize(self, text):
+        """Synthesize text to PCM audio via local API."""
+        try:
+            client = self._get_client()
+            response = await client.post(
+                f"{self.base_url}/v1/audio/speech",
+                json={
+                    "model": "tts-1",
+                    "input": text,
+                    "voice": self.voice,
+                    "response_format": "mp3",
+                    "speed": self._rate,
+                },
+            )
+            if response.status_code != 200:
+                log.error(f"Edge TTS API error: {response.status_code}")
+                return None
+            mp3_data = response.content
+            if not mp3_data:
+                return None
+            return self._mp3_to_pcm_sync(mp3_data)
+        except Exception as e:
+            log.error(f"Edge TTS error: {e}")
+            return None
+
+    def _mp3_to_pcm_sync(self, mp3_data: bytes) -> Optional[bytes]:
+        """
+        Convert MP3 to PCM 8kHz 16-bit mono for telephony.
+        Uses miniaudio for in-process decoding (no subprocess spawning).
+        """
+        try:
+            import miniaudio
+
+            # Decode MP3 to raw PCM samples (returns DecodedSoundFile)
+            decoded = miniaudio.decode(
+                mp3_data, output_format=miniaudio.SampleFormat.SIGNED16
+            )
+
+            # Get raw samples as bytes
+            pcm_data = bytes(decoded.samples)
+
+            # Resample to 8kHz mono if needed
+            if decoded.sample_rate != 8000 or decoded.nchannels != 1:
+                pcm_data = self._resample_audio(
+                    pcm_data, decoded.sample_rate, decoded.nchannels, target_rate=8000
+                )
+
+            return pcm_data
+        except Exception as e:
+            log.error(f"MP3 conversion error: {e}")
+            return None
+
+    def _resample_audio(
+        self, pcm_data: bytes, src_rate: int, channels: int, target_rate: int = 8000
+    ) -> bytes:
+        """Resample PCM audio to target rate and convert to mono."""
+        # Convert stereo to mono if needed
+        if channels == 2:
+            pcm_data = audioop.tomono(pcm_data, 2, 0.5, 0.5)
+
+        # Resample to target rate
+        if src_rate != target_rate:
+            pcm_data, _ = audioop.ratecv(pcm_data, 2, 1, src_rate, target_rate, None)
+
+        return pcm_data
+
+
+# =============================================================================
+# STT PROVIDER - Deepgram
+# =============================================================================
+
+
+class DeepgramSTTProvider:
+    """Deepgram real-time STT with streaming WebSocket."""
+
+    def __init__(
+        self, api_key: str, language: str = "en-US", endpointing_ms: int = 600
+    ):
+        self.api_key = api_key
+        self.language = language
+        self.endpointing_ms = endpointing_ms
+        self.connection = None
+        self._on_transcript: Optional[Callable[[str, bool], None]] = None
+        self._on_speech_start: Optional[Callable[[], None]] = None
+
+    def on_transcript(self, callback: Callable[[str, bool], None]):
+        self._on_transcript = callback
+
+    def on_speech_start(self, callback: Callable[[], None]):
+        self._on_speech_start = callback
+
+    async def connect(self) -> bool:
+        """Connect to Deepgram WebSocket."""
+        try:
+            from deepgram import (
+                DeepgramClient,
+                DeepgramClientOptions,
+                LiveOptions,
+                LiveTranscriptionEvents,
+            )
+
+            client = DeepgramClient(
+                self.api_key,
+                config=DeepgramClientOptions(options={"keepalive": "true"}),
+            )
+
+            self.connection = client.listen.asynclive.v("1")
+
+            # Register handlers
+            self.connection.on(
+                LiveTranscriptionEvents.Transcript, self._handle_transcript
+            )
+            self.connection.on(
+                LiveTranscriptionEvents.SpeechStarted, self._handle_speech_start
+            )
+
+            options = LiveOptions(
+                model="nova-2",
+                language=self.language,
+                encoding="linear16",
+                sample_rate=16000,
+                channels=1,
+                punctuate=True,
+                interim_results=True,
+                endpointing=self.endpointing_ms,
+            )
+
+            await self.connection.start(options)
+            log.info("Deepgram STT connected")
+            return True
+
+        except Exception as e:
+            log.error(f"Deepgram connect error: {e}")
+            return False
+
+    async def disconnect(self):
+        """Close Deepgram connection."""
+        if self.connection:
+            try:
+                await self.connection.finish()
+            except:
+                pass
+            self.connection = None
+
+    async def send_audio(self, audio: bytes):
+        """Send audio to Deepgram."""
+        if self.connection:
+            try:
+                await self.connection.send(audio)
+            except Exception as e:
+                log.error(f"Deepgram send error: {e}")
+
+    async def _handle_transcript(self, *args, **kwargs):
+        """Handle transcript from Deepgram."""
+        try:
+            result = args[1] if len(args) > 1 else kwargs.get("result")
+            if not result:
+                return
+
+            transcript = result.channel.alternatives[0].transcript
+            if not transcript:
+                return
+
+            is_final = result.is_final and result.speech_final
+
+            if self._on_transcript:
+                self._on_transcript(transcript, is_final)
+
+        except Exception as e:
+            log.error(f"Transcript handler error: {e}")
+
+    async def _handle_speech_start(self, *args, **kwargs):
+        """Handle speech start detection."""
+        if self._on_speech_start:
+            self._on_speech_start()
+
+
+# =============================================================================
+# LLM PROVIDER - Groq
+# =============================================================================
+
+
+class GroqLLMProvider:
+    """Groq LLM for fast inference."""
+
+    MODELS = {
+        "llama-3.3-70b": "llama-3.3-70b-versatile",
+        "llama-3.1-8b": "llama-3.1-8b-instant",
+    }
+
+    def __init__(
+        self, api_key: str, model: str = "llama-3.3-70b", temperature: float = 0.7
+    ):
+        from groq import AsyncGroq
+
+        self.client = AsyncGroq(api_key=api_key)
+        self.model = self.MODELS.get(model, model)
+        self.temperature = temperature
+        self.system_prompt = ""
+        self.history: List[Dict[str, str]] = []
+        self.max_history = 10
+        self._max_history_tokens = MAX_LLM_HISTORY_TOKENS
+
+    def set_system_prompt(self, prompt: str):
+        self.system_prompt = prompt
+
+    def set_temperature(self, temp: float):
+        self.temperature = max(0.0, min(1.0, temp))
+
+    def clear_history(self):
+        self.history = []
+
+    def _trim_history_by_tokens(self):
+        """Trim history based on estimated token count (4 chars ≈ 1 token)."""
+        total_chars = sum(len(msg["content"]) for msg in self.history)
+        estimated_tokens = total_chars // CHARS_PER_TOKEN
+
+        while estimated_tokens > self._max_history_tokens and len(self.history) > 2:
+            # Remove oldest pair (user + assistant)
+            removed = self.history[:2]
+            self.history = self.history[2:]
+            removed_chars = sum(len(msg["content"]) for msg in removed)
+            estimated_tokens -= removed_chars // CHARS_PER_TOKEN
+            log.debug(
+                f"Token-aware trim: removed oldest pair, "
+                f"~{removed_chars // CHARS_PER_TOKEN} tokens, "
+                f"remaining ~{estimated_tokens} tokens"
+            )
+
+    async def get_response(self, user_message: str) -> str:
+        """Get complete response from LLM."""
+        full_response = ""
+        async for chunk in self.get_response_stream(user_message):
+            full_response += chunk
+        return full_response
+
+    async def get_response_stream(self, user_message: str) -> AsyncGenerator[str, None]:
+        """Stream response from LLM."""
+        self.history.append({"role": "user", "content": user_message})
+
+        # Trim history if it exceeds max_history messages
+        if len(self.history) > self.max_history * 2:
+            old_len = len(self.history)
+            self.history = self.history[-self.max_history * 2 :]
+            log.debug(
+                f"Trimmed LLM history from {old_len} to {len(self.history)} messages"
+            )
+
+        # Token-aware trimming: estimate tokens and trim if exceeds limit
+        self._trim_history_by_tokens()
+
+        messages = [{"role": "system", "content": self.system_prompt}]
+        messages.extend(self.history[-self.max_history * 2 :])
+
+        try:
+            stream = await self.client.chat.completions.create(
+                messages=messages,
+                model=self.model,
+                temperature=self.temperature,
+                stream=True,
+            )
+
+            full_response = ""
+            async for chunk in stream:
+                if chunk.choices[0].delta.content:
+                    text = chunk.choices[0].delta.content
+                    full_response += text
+                    yield text
+
+            self.history.append({"role": "assistant", "content": full_response})
+
+        except Exception as e:
+            log.error(f"LLM error: {e}")
+            yield "Sorry, I had trouble processing that."
+
+
+# =============================================================================
+# VOICE BOT - Main Orchestrator
+# =============================================================================
+
+
+class VoiceBot:
+    """
+    Production voice bot with modular STT, LLM, and TTS.
+
+    Features:
+    - Edge TTS with adjustable voice/speed/pitch
+    - Deepgram Nova-2 streaming STT
+    - Groq LLM for fast responses
+    - Sentence-by-sentence TTS streaming for low latency
+    - Interrupt handling with configurable sensitivity
+    """
+
+    def __init__(
+        self,
+        bot_id: str,
+        config: BotConfig,
+        on_state_change: Optional[Callable[[BotState], None]] = None,
+        on_audio_output: Optional[Callable[[bytes], None]] = None,
+    ):
+        self.bot_id = bot_id
+        self.config = config
+        self.state = BotState.IDLE
+
+        # Callbacks
+        self.on_state_change = on_state_change
+        self.on_audio_output = on_audio_output
+
+        # Initialize providers
+        self.tts = EdgeTTSProvider(
+            voice=config.voice,
+            rate=config.speed,
+            pitch=config.pitch,
+        )
+
+        self.stt = DeepgramSTTProvider(
+            api_key=config.deepgram_api_key,
+            endpointing_ms=config.vad_silence_ms,
+        )
+
+        self.llm = GroqLLMProvider(
+            api_key=config.groq_api_key,
+            temperature=config.temperature,
+        )
+
+        # Set system prompt
+        if config.system_prompt:
+            self.llm.set_system_prompt(config.system_prompt)
+        else:
+            self.llm.set_system_prompt(self._default_prompt())
+
+        # State
+        self.metrics = CallMetrics()
+        # Use deque with maxlen for automatic eviction of old conversation turns
+        self.conversation: deque[ConversationTurn] = deque(
+            maxlen=MAX_CONVERSATION_TURNS
+        )
+        self.is_speaking = False
+        self.speech_interrupted = False
+        self.speaking_start_time = 0.0
+
+        # Interrupt sensitivity -> grace period
+        # 0.0 = 3.0s grace, 1.0 = 0.5s grace
+        self.interrupt_grace_period = 0.3  # Very short grace period for easy interrupts
+
+        # Task tracking to prevent fire-and-forget issues
+        self._response_task: Optional[asyncio.Task] = None
+
+        log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
+
+    def _default_prompt(self) -> str:
+        return """You are a friendly AI phone assistant. Keep responses brief and conversational.
+- Use short sentences suitable for phone calls
+- Be helpful and professional
+- If you don't understand, ask for clarification"""
+
+    def _set_state(self, new_state: BotState):
+        """Update bot state and notify callback."""
+        old_state = self.state
+        self.state = new_state
+        log.info(f"Bot {self.bot_id}: {old_state.value} -> {new_state.value}")
+        if self.on_state_change:
+            self.on_state_change(new_state)
+
+    async def start(self, initial_greeting: str = None) -> bool:
+        """Start the bot and connect STT."""
+        self._set_state(BotState.CONNECTED)
+        self.metrics.call_started = datetime.now()
+
+        # Connect STT
+        self.stt.on_transcript(self._handle_transcript)
+        self.stt.on_speech_start(self._handle_speech_start)
+
+        if not await self.stt.connect():
+            log.error("Failed to connect STT")
+            return False
+
+        # Send initial greeting - use provided greeting or generate from LLM
+        if initial_greeting:
+            await self._speak(initial_greeting)
+        else:
+            # Generate greeting using LLM with system prompt context
+            greeting = await self.llm.get_response(
+                "Generate a brief, natural greeting to start the call. Keep it under 2 sentences."
+            )
+            await self._speak(greeting)
+
+        return True
+
+    async def stop(self):
+        """Stop the bot and cleanup."""
+        self._set_state(BotState.ENDED)
+        self.metrics.call_ended = datetime.now()
+
+        # Cancel pending response task to prevent orphaned coroutines
+        if self._response_task and not self._response_task.done():
+            self._response_task.cancel()
+            try:
+                await self._response_task
+            except asyncio.CancelledError:
+                log.debug(f"Bot {self.bot_id}: cancelled pending response task")
+            except Exception as e:
+                log.error(f"Bot {self.bot_id}: error cancelling response task: {e}")
+            self._response_task = None
+
+        await self.stt.disconnect()
+
+        # Close TTS HTTP client to release connections
+        await self.tts.close()
+
+        log.info(f"Bot {self.bot_id} stopped. Turns: {self.metrics.total_turns}")
+
+    async def process_audio(self, audio: bytes):
+        """Process incoming audio from caller."""
+        if self.state == BotState.ENDED:
+            return
+
+        # Resample 8kHz mulaw to 16kHz linear for Deepgram
+        try:
+            # Convert mulaw to linear PCM
+            linear = audioop.ulaw2lin(audio, 2)
+            # Resample 8kHz to 16kHz
+            linear_16k = audioop.ratecv(linear, 2, 1, 8000, 16000, None)[0]
+            await self.stt.send_audio(linear_16k)
+        except Exception as e:
+            log.error(f"Audio processing error: {e}")
+
+    def _handle_speech_start(self):
+        """Handle speech start - potential interrupt."""
+        if not self.is_speaking:
+            return
+
+        # Check grace period (echo protection)
+        time_since_speaking = time.time() - self.speaking_start_time
+        if time_since_speaking < self.interrupt_grace_period:
+            log.debug(
+                f"Ignoring speech during grace period ({time_since_speaking:.2f}s)"
+            )
+            return
+
+        # Interrupt!
+        log.info(f"Bot {self.bot_id} interrupted")
+        self.speech_interrupted = True
+        self.metrics.interruptions += 1
+
+    def _handle_transcript(self, transcript: str, is_final: bool):
+        """Handle transcript from STT."""
+        if not transcript.strip():
+            return
+
+        log.info(f"[STT] '{transcript}' (final={is_final})")
+
+        # Check for interrupt on interim results while speaking
+        if not is_final and self.is_speaking and len(transcript) > 3:
+            time_since_speaking = time.time() - self.speaking_start_time
+            if time_since_speaking >= self.interrupt_grace_period:
+                self.speech_interrupted = True
+                self.metrics.interruptions += 1
+                log.info(f"Interrupt detected: '{transcript}'")
+
+        # Process final transcripts
+        if is_final:
+            self.conversation.append(
+                ConversationTurn(
+                    timestamp=datetime.now(),
+                    speaker="human",
+                    text=transcript,
+                )
+            )
+
+            # Cancel any existing response task to prevent overlapping responses
+            if self._response_task and not self._response_task.done():
+                log.info(
+                    f"Bot {self.bot_id}: cancelling previous response for new input"
+                )
+                self._response_task.cancel()
+                # Don't await here - let it cancel in background
+
+            # Generate response with proper task tracking
+            self._response_task = asyncio.create_task(self._respond(transcript))
+            self._response_task.add_done_callback(self._on_response_task_done)
+
+    def _on_response_task_done(self, task: asyncio.Task):
+        """Callback to handle response task completion and log any exceptions."""
+        try:
+            exc = task.exception()
+            if exc is not None:
+                log.error(
+                    f"Bot {self.bot_id}: response task failed with exception: {exc}"
+                )
+        except asyncio.CancelledError:
+            log.debug(f"Bot {self.bot_id}: response task was cancelled")
+        except asyncio.InvalidStateError:
+            # Task not done yet - shouldn't happen in done callback
+            pass
+
+    async def _respond(self, user_message: str):
+        """Generate and speak response to user message."""
+        self._set_state(BotState.PROCESSING)
+        self.speech_interrupted = False
+
+        start_time = time.time()
+
+        try:
+            # Get LLM response
+            response = await self.llm.get_response(user_message)
+
+            llm_latency = (time.time() - start_time) * 1000
+            log.info(f"LLM response ({llm_latency:.0f}ms): {response[:50]}...")
+
+            if self.speech_interrupted:
+                log.info("Interrupted during LLM, skipping TTS")
+                return
+
+            # Speak the response
+            await self._speak(response)
+
+            self.metrics.total_turns += 1
+
+        except Exception as e:
+            log.error(f"Response error: {e}")
+            await self._speak("Sorry, I had trouble with that.")
+
+    async def _speak(self, text: str):
+        """Speak text using TTS with sentence streaming."""
+        self._set_state(BotState.SPEAKING)
+        self.is_speaking = True
+        self.speaking_start_time = time.time()
+        self.speech_interrupted = False
+
+        try:
+            # Split into sentences for streaming
+            sentences = re.split(r"(?<=[.!?])\s+", text)
+
+            for i, sentence in enumerate(sentences):
+                if not sentence.strip():
+                    continue
+
+                if self.speech_interrupted:
+                    log.info("TTS interrupted, stopping")
+                    break
+
+                # Synthesize sentence
+                tts_start = time.time()
+                audio = await self.tts.synthesize(sentence)
+                tts_latency = (time.time() - tts_start) * 1000
+
+                if audio and self.on_audio_output:
+                    log.info(
+                        f"TTS sentence {i + 1}/{len(sentences)} ({tts_latency:.0f}ms): {sentence[:40]}..."
+                    )
+
+                    # Convert PCM to mulaw for SignalWire
+                    mulaw = audioop.lin2ulaw(audio, 2)
+
+                    # Send audio in chunks to allow interrupt detection.
+                    # Use INTERRUPT_CHECK_CHUNK_SIZE (500ms) for good balance between
+                    # responsive interrupts and minimal async overhead.
+                    # CRITICAL: Use asyncio.sleep(0) to yield without blocking.
+                    # Do NOT use asyncio.sleep(0.05) - this adds 50ms per chunk,
+                    # causing playback to take 1.5x the actual audio duration!
+                    for j in range(0, len(mulaw), INTERRUPT_CHECK_CHUNK_SIZE):
+                        if self.speech_interrupted:
+                            log.info("Interrupted mid-sentence")
+                            break
+                        chunk = mulaw[j : j + INTERRUPT_CHECK_CHUNK_SIZE]
+                        self.on_audio_output(chunk)
+                        # Yield to event loop to check for interrupts - no real delay!
+                        await asyncio.sleep(0)
+
+            # Record in conversation
+            self.conversation.append(
+                ConversationTurn(
+                    timestamp=datetime.now(),
+                    speaker="bot",
+                    text=text,
+                )
+            )
+
+        except Exception as e:
+            log.error(f"TTS error: {e}")
+        finally:
+            self.is_speaking = False
+            if self.state != BotState.ENDED:
+                self._set_state(BotState.LISTENING)
+
+    def apply_settings(self, settings: Dict[str, Any]):
+        """Apply agent settings dynamically."""
+        if "voice_model" in settings:
+            voice = settings["voice_model"]
+            if voice.startswith("en-US-"):
+                self.tts.set_voice(voice)
+                log.info(f"Voice set to: {voice}")
+
+        if "speed" in settings:
+            self.tts.set_rate(settings["speed"])
+
+        if "pitch" in settings:
+            self.tts.set_pitch(settings["pitch"])
+
+        if "temperature" in settings:
+            self.llm.set_temperature(settings["temperature"])
+
+        if "interrupt_sensitivity" in settings:
+            sens = settings["interrupt_sensitivity"]
+            self.interrupt_grace_period = 3.0 - (sens * 2.5)
+            log.info(f"Interrupt grace period: {self.interrupt_grace_period:.2f}s")
+
+        if "prompt" in settings and settings["prompt"]:
+            self.llm.set_system_prompt(settings["prompt"])
+
+
+# =============================================================================
+# FACTORY FUNCTION
+# =============================================================================
+
+
+async def create_voice_bot(
+    bot_id: str,
+    groq_api_key: str,
+    deepgram_api_key: str,
+    system_prompt: Optional[str] = None,
+    on_state_change: Optional[Callable[[BotState], None]] = None,
+    on_audio_output: Optional[Callable[[bytes], None]] = None,
+    agent_settings: Optional[Dict[str, Any]] = None,
+) -> VoiceBot:
+    """
+    Factory function to create a configured VoiceBot.
+
+    Args:
+        bot_id: Unique identifier for the bot
+        groq_api_key: Groq API key for LLM
+        deepgram_api_key: Deepgram API key for STT
+        system_prompt: Optional custom system prompt
+        on_state_change: Callback for state changes
+        on_audio_output: Callback to send audio to caller
+        agent_settings: Optional agent settings dict
+
+    Returns:
+        Configured VoiceBot instance
+    """
+    # Build config
+    config = BotConfig(
+        groq_api_key=groq_api_key,
+        deepgram_api_key=deepgram_api_key,
+        system_prompt=system_prompt,
+    )
+
+    # Apply agent settings to config
+    if agent_settings:
+        voice = agent_settings.get("voice_model")
+        if voice and isinstance(voice, str) and voice.startswith("en-US-"):
+            config.voice = voice
+            log.info(f"Applied voice: {voice}")
+
+        speed = agent_settings.get("speed")
+        if speed is not None:
+            config.speed = float(speed)
+            log.info(f"Applied speed: {speed}")
+
+        pitch = agent_settings.get("pitch")
+        if pitch is not None:
+            config.pitch = float(pitch)
+            log.info(f"Applied pitch: {pitch}")
+
+        temp = agent_settings.get("temperature")
+        if temp is not None:
+            config.temperature = float(temp)
+            log.info(f"Applied temperature: {temp}")
+
+        interrupt = agent_settings.get("interrupt_sensitivity")
+        if interrupt is not None:
+            config.interrupt_sensitivity = float(interrupt)
+            log.info(f"Applied interrupt_sensitivity: {interrupt}")
+
+        prompt = agent_settings.get("prompt")
+        if prompt:
+            config.system_prompt = prompt
+
+    # Create bot
+    bot = VoiceBot(
+        bot_id=bot_id,
+        config=config,
+        on_state_change=on_state_change,
+        on_audio_output=on_audio_output,
+    )
+
+    return bot
