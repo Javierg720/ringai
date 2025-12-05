@@ -357,7 +357,7 @@ with tab1:
         # Agent actions
         st.markdown("### Agent Actions")
 
-        col1, col2, col3 = st.columns([2, 1, 1])
+        col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
 
         with col1:
             # Select agent dropdown
@@ -384,19 +384,96 @@ with tab1:
         with col3:
             st.write("")  # Spacer
             st.write("")  # Spacer
-            if st.button("Delete", use_container_width=True, key="delete_agent_btn"):
+            # Check if we're in delete confirmation mode
+            if st.session_state.get("confirm_delete_agent"):
+                agent_to_delete = st.session_state.get("agent_to_delete_name", "")
+                st.markdown(f"**Delete '{agent_to_delete}'?**")
+                confirm_col1, confirm_col2 = st.columns(2)
+                with confirm_col1:
+                    if st.button(
+                        "Yes",
+                        key="confirm_delete_yes",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        agent_id = st.session_state.get("agent_to_delete_id")
+                        if agent_id and db.delete_agent(agent_id):
+                            st.success(f"Deleted agent: {agent_to_delete}")
+                            st.session_state["confirm_delete_agent"] = False
+                            st.session_state["agent_to_delete_id"] = None
+                            st.session_state["agent_to_delete_name"] = None
+                            st.rerun()
+                        else:
+                            st.error("Failed to delete agent")
+                with confirm_col2:
+                    if st.button(
+                        "Cancel", key="confirm_delete_cancel", use_container_width=True
+                    ):
+                        st.session_state["confirm_delete_agent"] = False
+                        st.session_state["agent_to_delete_id"] = None
+                        st.session_state["agent_to_delete_name"] = None
+                        st.rerun()
+            else:
+                if st.button(
+                    "Delete", use_container_width=True, key="delete_agent_btn"
+                ):
+                    if selected_agent_name != "-- Select --":
+                        selected_agent = next(
+                            (a for a in agents if a["name"] == selected_agent_name),
+                            None,
+                        )
+                        if selected_agent:
+                            st.session_state["confirm_delete_agent"] = True
+                            st.session_state["agent_to_delete_id"] = selected_agent[
+                                "id"
+                            ]
+                            st.session_state["agent_to_delete_name"] = (
+                                selected_agent_name
+                            )
+                            st.rerun()
+                    else:
+                        st.warning("Please select an agent to delete")
+
+        with col4:
+            st.write("")  # Spacer
+            st.write("")  # Spacer
+            if st.button("Clone", use_container_width=True, key="clone_agent_btn"):
                 if selected_agent_name != "-- Select --":
                     selected_agent = next(
                         (a for a in agents if a["name"] == selected_agent_name), None
                     )
                     if selected_agent:
-                        if db.delete_agent(selected_agent["id"]):
-                            st.success(f"Deleted agent: {selected_agent_name}")
+                        # Create a copy with "(Copy)" suffix
+                        new_name = f"{selected_agent['name']} (Copy)"
+                        # Check if name already exists and add number if needed
+                        existing_names = [a["name"] for a in agents]
+                        counter = 1
+                        while new_name in existing_names:
+                            counter += 1
+                            new_name = f"{selected_agent['name']} (Copy {counter})"
+
+                        # Clone the agent with all settings
+                        cloned_id = db.create_agent(
+                            name=new_name,
+                            prompt=selected_agent.get("prompt", ""),
+                            voice_model=selected_agent.get(
+                                "voice_model", "en-US-AvaNeural"
+                            ),
+                            speed=selected_agent.get("speed", 1.0),
+                            pitch=selected_agent.get("pitch", 1.0),
+                            temperature=selected_agent.get("temperature", 0.7),
+                            interrupt_sensitivity=selected_agent.get(
+                                "interrupt_sensitivity", 0.5
+                            ),
+                            vm_message=selected_agent.get("vm_message"),
+                        )
+                        if cloned_id:
+                            st.success(f"Cloned agent: {new_name}")
                             st.rerun()
                         else:
-                            st.error("Failed to delete agent")
+                            st.error("Failed to clone agent")
                 else:
-                    st.warning("Please select an agent to delete")
+                    st.warning("Please select an agent to clone")
 
         # Test agent
         st.markdown("### Test Agent")
@@ -513,9 +590,28 @@ with tab1:
                 )
 
     else:
-        st.info(
-            "No agents configured yet. Create your first agent in the 'Create' tab."
+        st.markdown(
+            """
+            <div style="
+                background: #1e1e1e;
+                border-radius: 12px;
+                border: 1px solid rgba(255,255,255,0.06);
+                border-top: 3px solid #007AFF;
+                padding: 3rem;
+                text-align: center;
+                color: rgba(255,255,255,0.7);
+            ">
+                <div style="font-size: 2.5rem; margin-bottom: 1rem;">🤖</div>
+                <div style="font-size: 1.25rem; margin-bottom: 0.5rem; color: #007AFF;">No Agents Yet</div>
+                <div style="font-size: 0.9rem;">Create your first AI agent to start making calls</div>
+            </div>
+        """,
+            unsafe_allow_html=True,
         )
+        st.markdown("")
+        if st.button("➕ Create Agent", key="empty_state_create_agent", type="primary"):
+            # Switch to Create tab (tab index 1)
+            st.info("Switch to the 'Create' tab above to create your first agent.")
 
 # ==================== TAB 2: CREATE/EDIT AGENT ====================
 with tab2:

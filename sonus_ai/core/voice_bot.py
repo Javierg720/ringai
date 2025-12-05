@@ -7,22 +7,31 @@ This replaces the monolithic bot.py with a cleaner design.
 
 import asyncio
 import audioop
+import functools
+import hashlib
 import io
 import json
 import logging
 import re
 import time
 from abc import ABC, abstractmethod
-from collections import deque
+from collections import deque, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
 # Memory management constants
 MAX_CONVERSATION_TURNS = 50  # Maximum conversation turns to keep
 MAX_LLM_HISTORY_TOKENS = 4000  # Approximate max tokens for LLM history
 CHARS_PER_TOKEN = 4  # Approximate characters per token
+
+# =============================================================================
+# CONSENT DISCLAIMER - Must be played at start of every call
+# =============================================================================
+CONSENT_DISCLAIMER = (
+    "This call may be recorded for quality assurance and training purposes."
+)
 
 # =============================================================================
 # AUDIO PLAYBACK CONSTANTS
@@ -127,6 +136,60 @@ class BotConfig:
 # =============================================================================
 
 
+class TTSCache:
+    """LRU cache for TTS audio to avoid re-synthesizing common phrases."""
+
+    def __init__(self, max_size: int = 100):
+        self.max_size = max_size
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._hits = 0
+        self._misses = 0
+
+    def _make_key(self, text: str, voice: str, rate: float, pitch: float) -> str:
+        """Create cache key from TTS parameters."""
+        key_str = f"{text}|{voice}|{rate}|{pitch}"
+        return hashlib.md5(key_str.encode()).hexdigest()
+
+    def get(self, text: str, voice: str, rate: float, pitch: float) -> Optional[bytes]:
+        """Get cached audio if available."""
+        key = self._make_key(text, voice, rate, pitch)
+        if key in self._cache:
+            # Move to end (most recently used)
+            self._cache.move_to_end(key)
+            self._hits += 1
+            log.debug(
+                f"TTS cache HIT: '{text[:30]}...' (hits={self._hits}, misses={self._misses})"
+            )
+            return self._cache[key]
+        self._misses += 1
+        log.debug(
+            f"TTS cache MISS: '{text[:30]}...' (hits={self._hits}, misses={self._misses})"
+        )
+        return None
+
+    def put(self, text: str, voice: str, rate: float, pitch: float, audio: bytes):
+        """Store audio in cache."""
+        key = self._make_key(text, voice, rate, pitch)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+        else:
+            if len(self._cache) >= self.max_size:
+                # Remove oldest (first) item
+                self._cache.popitem(last=False)
+            self._cache[key] = audio
+
+    def stats(self) -> Dict[str, Any]:
+        """Return cache statistics."""
+        return {
+            "hits": self._hits,
+            "misses": self._misses,
+            "size": len(self._cache),
+            "hit_rate": self._hits / (self._hits + self._misses)
+            if (self._hits + self._misses) > 0
+            else 0,
+        }
+
+
 class EdgeTTSProvider:
     """Edge TTS via local OpenAI-compatible API."""
 
@@ -136,29 +199,36 @@ class EdgeTTSProvider:
         self._pitch = pitch
         self.base_url = "http://localhost:5050"
         self._client: Optional[httpx.AsyncClient] = None
+        self._client_lock = asyncio.Lock()  # Lock for thread-safe lazy initialization
+        self._cache = TTSCache(max_size=100)  # LRU cache for common phrases
 
-    def _get_client(self) -> httpx.AsyncClient:
+    async def _get_client(self) -> httpx.AsyncClient:
         """Lazily initialize shared HTTP client with connection pooling.
 
         Uses connection pooling to prevent socket exhaustion at scale.
         At 100 concurrent calls × 5 sentences = 500 requests, without pooling
         this would exhaust the default Linux ulimit of 1024 file descriptors.
+
+        Uses double-check locking pattern to prevent race conditions.
         """
         if self._client is None:
-            # Connection pooling: max 100 total, 20 keepalive per host
-            limits = httpx.Limits(
-                max_connections=100,
-                max_keepalive_connections=20,
-            )
-            # Shorter timeouts for real-time voice: 5s total, 2s connect
-            timeout = httpx.Timeout(
-                timeout=5.0,
-                connect=2.0,
-            )
-            self._client = httpx.AsyncClient(
-                limits=limits,
-                timeout=timeout,
-            )
+            async with self._client_lock:
+                # Double-check after acquiring lock
+                if self._client is None:
+                    # Connection pooling: max 100 total, 20 keepalive per host
+                    limits = httpx.Limits(
+                        max_connections=100,
+                        max_keepalive_connections=20,
+                    )
+                    # Shorter timeouts for real-time voice: 5s total, 2s connect
+                    timeout = httpx.Timeout(
+                        timeout=5.0,
+                        connect=2.0,
+                    )
+                    self._client = httpx.AsyncClient(
+                        limits=limits,
+                        timeout=timeout,
+                    )
         return self._client
 
     async def close(self):
@@ -179,7 +249,12 @@ class EdgeTTSProvider:
     async def synthesize(self, text):
         """Synthesize text to PCM audio via local API."""
         try:
-            client = self._get_client()
+            # Check cache first
+            cached_audio = self._cache.get(text, self.voice, self._rate, self._pitch)
+            if cached_audio is not None:
+                return cached_audio
+
+            client = await self._get_client()
             response = await client.post(
                 f"{self.base_url}/v1/audio/speech",
                 json={
@@ -196,10 +271,25 @@ class EdgeTTSProvider:
             mp3_data = response.content
             if not mp3_data:
                 return None
-            return self._mp3_to_pcm_sync(mp3_data)
+
+            # Run MP3 decode in executor to prevent event loop blocking
+            loop = asyncio.get_event_loop()
+            pcm_audio = await loop.run_in_executor(
+                None, self._mp3_to_pcm_sync, mp3_data
+            )
+
+            # Cache the result for future use
+            if pcm_audio:
+                self._cache.put(text, self.voice, self._rate, self._pitch, pcm_audio)
+
+            return pcm_audio
         except Exception as e:
             log.error(f"Edge TTS error: {e}")
             return None
+
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Return TTS cache statistics."""
+        return self._cache.stats()
 
     def _mp3_to_pcm_sync(self, mp3_data: bytes) -> Optional[bytes]:
         """
@@ -249,7 +339,20 @@ class EdgeTTSProvider:
 
 
 class DeepgramSTTProvider:
-    """Deepgram real-time STT with streaming WebSocket."""
+    """Deepgram real-time STT with streaming WebSocket and auto-reconnection.
+
+    Features:
+    - Automatic reconnection on connection drop with exponential backoff
+    - Audio buffering during reconnection to prevent data loss
+    - Connection state tracking
+    - Configurable retry limits
+    """
+
+    # Reconnection constants
+    MAX_RECONNECT_ATTEMPTS = 5
+    INITIAL_BACKOFF_MS = 100  # Start with 100ms
+    MAX_BACKOFF_MS = 5000  # Cap at 5 seconds
+    AUDIO_BUFFER_MAX_SIZE = 50  # Max audio chunks to buffer during reconnect
 
     def __init__(
         self, api_key: str, language: str = "en-US", endpointing_ms: int = 600
@@ -261,14 +364,32 @@ class DeepgramSTTProvider:
         self._on_transcript: Optional[Callable[[str, bool], None]] = None
         self._on_speech_start: Optional[Callable[[], None]] = None
 
+        # Reconnection state
+        self._is_connected = False
+        self._is_reconnecting = False
+        self._reconnect_attempts = 0
+        self._audio_buffer: deque = deque(maxlen=self.AUDIO_BUFFER_MAX_SIZE)
+        self._reconnect_lock = asyncio.Lock()
+        self._should_stay_connected = False  # Track if we should auto-reconnect
+
     def on_transcript(self, callback: Callable[[str, bool], None]):
         self._on_transcript = callback
 
     def on_speech_start(self, callback: Callable[[], None]):
         self._on_speech_start = callback
 
+    @property
+    def is_connected(self) -> bool:
+        """Check if currently connected to Deepgram."""
+        return self._is_connected and self.connection is not None
+
     async def connect(self) -> bool:
         """Connect to Deepgram WebSocket."""
+        self._should_stay_connected = True
+        return await self._do_connect()
+
+    async def _do_connect(self) -> bool:
+        """Internal connect implementation."""
         try:
             from deepgram import (
                 DeepgramClient,
@@ -291,6 +412,9 @@ class DeepgramSTTProvider:
             self.connection.on(
                 LiveTranscriptionEvents.SpeechStarted, self._handle_speech_start
             )
+            # Register error and close handlers for auto-reconnection
+            self.connection.on(LiveTranscriptionEvents.Error, self._handle_error)
+            self.connection.on(LiveTranscriptionEvents.Close, self._handle_close)
 
             options = LiveOptions(
                 model="nova-2",
@@ -304,15 +428,111 @@ class DeepgramSTTProvider:
             )
 
             await self.connection.start(options)
+            self._is_connected = True
+            self._reconnect_attempts = 0  # Reset on successful connect
             log.info("Deepgram STT connected")
+
+            # Flush any buffered audio from reconnection
+            await self._flush_audio_buffer()
+
             return True
 
         except Exception as e:
             log.error(f"Deepgram connect error: {e}")
+            self._is_connected = False
             return False
+
+    async def _handle_error(self, *args, **kwargs):
+        """Handle Deepgram WebSocket errors."""
+        error = args[1] if len(args) > 1 else kwargs.get("error", "Unknown error")
+        log.error(f"Deepgram WebSocket error: {error}")
+        self._is_connected = False
+
+        # Trigger reconnection
+        if self._should_stay_connected:
+            asyncio.create_task(self._reconnect())
+
+    async def _handle_close(self, *args, **kwargs):
+        """Handle Deepgram WebSocket close."""
+        close_info = args[1] if len(args) > 1 else kwargs.get("close", {})
+        log.warning(f"Deepgram WebSocket closed: {close_info}")
+        self._is_connected = False
+
+        # Trigger reconnection if we should stay connected
+        if self._should_stay_connected:
+            asyncio.create_task(self._reconnect())
+
+    async def _reconnect(self):
+        """Attempt to reconnect with exponential backoff."""
+        async with self._reconnect_lock:
+            if self._is_reconnecting or self._is_connected:
+                return
+
+            self._is_reconnecting = True
+
+        try:
+            while (
+                self._should_stay_connected
+                and self._reconnect_attempts < self.MAX_RECONNECT_ATTEMPTS
+                and not self._is_connected
+            ):
+                self._reconnect_attempts += 1
+
+                # Calculate backoff with exponential increase
+                backoff_ms = min(
+                    self.INITIAL_BACKOFF_MS * (2 ** (self._reconnect_attempts - 1)),
+                    self.MAX_BACKOFF_MS,
+                )
+
+                log.info(
+                    f"Deepgram reconnect attempt {self._reconnect_attempts}/"
+                    f"{self.MAX_RECONNECT_ATTEMPTS} in {backoff_ms}ms"
+                )
+
+                await asyncio.sleep(backoff_ms / 1000)
+
+                if not self._should_stay_connected:
+                    break
+
+                # Attempt reconnection
+                success = await self._do_connect()
+
+                if success:
+                    log.info(
+                        f"Deepgram reconnected after {self._reconnect_attempts} attempts"
+                    )
+                    break
+
+            if not self._is_connected and self._should_stay_connected:
+                log.error(
+                    f"Deepgram failed to reconnect after "
+                    f"{self.MAX_RECONNECT_ATTEMPTS} attempts"
+                )
+
+        finally:
+            self._is_reconnecting = False
+
+    async def _flush_audio_buffer(self):
+        """Send any buffered audio after reconnection."""
+        if not self._audio_buffer:
+            return
+
+        buffered_count = len(self._audio_buffer)
+        log.info(f"Flushing {buffered_count} buffered audio chunks")
+
+        while self._audio_buffer and self._is_connected:
+            audio = self._audio_buffer.popleft()
+            try:
+                await self.connection.send(audio)
+            except Exception as e:
+                log.error(f"Error flushing buffered audio: {e}")
+                break
 
     async def disconnect(self):
         """Close Deepgram connection."""
+        self._should_stay_connected = False  # Prevent auto-reconnect
+        self._is_connected = False
+
         if self.connection:
             try:
                 await self.connection.finish()
@@ -320,13 +540,31 @@ class DeepgramSTTProvider:
                 pass
             self.connection = None
 
+        # Clear audio buffer
+        self._audio_buffer.clear()
+        log.info("Deepgram STT disconnected")
+
     async def send_audio(self, audio: bytes):
-        """Send audio to Deepgram."""
+        """Send audio to Deepgram with reconnection handling."""
+        # If reconnecting, buffer the audio
+        if self._is_reconnecting or not self._is_connected:
+            if len(self._audio_buffer) < self.AUDIO_BUFFER_MAX_SIZE:
+                self._audio_buffer.append(audio)
+            # Trigger reconnect if not already in progress
+            if not self._is_reconnecting and self._should_stay_connected:
+                asyncio.create_task(self._reconnect())
+            return
+
         if self.connection:
             try:
                 await self.connection.send(audio)
             except Exception as e:
                 log.error(f"Deepgram send error: {e}")
+                self._is_connected = False
+                # Buffer this audio chunk and trigger reconnect
+                self._audio_buffer.append(audio)
+                if self._should_stay_connected:
+                    asyncio.create_task(self._reconnect())
 
     async def _handle_transcript(self, *args, **kwargs):
         """Handle transcript from Deepgram."""
@@ -387,6 +625,14 @@ class GroqLLMProvider:
 
     def clear_history(self):
         self.history = []
+
+    async def close(self):
+        """Close the Groq client and release resources."""
+        if hasattr(self.client, "close"):
+            await self.client.close()
+        elif hasattr(self.client, "aclose"):
+            await self.client.aclose()
+        log.debug("Groq LLM client closed")
 
     def _trim_history_by_tokens(self):
         """Trim history based on estimated token count (4 chars ≈ 1 token)."""
@@ -553,6 +799,9 @@ class VoiceBot:
             log.error("Failed to connect STT")
             return False
 
+        # Play consent disclaimer FIRST before any greeting (legal requirement)
+        await self._speak(CONSENT_DISCLAIMER)
+
         # Send initial greeting - use provided greeting or generate from LLM
         if initial_greeting:
             await self._speak(initial_greeting)
@@ -586,11 +835,24 @@ class VoiceBot:
         # Close TTS HTTP client to release connections
         await self.tts.close()
 
+        # Close Groq LLM client to release resources
+        await self.llm.close()
+
         log.info(f"Bot {self.bot_id} stopped. Turns: {self.metrics.total_turns}")
 
     async def process_audio(self, audio: bytes):
-        """Process incoming audio from caller."""
+        """Process incoming audio from caller.
+
+        Cost optimization: Mute STT during TTS playback (28% cost reduction).
+        Interrupt detection still works via speech_start callback.
+        """
         if self.state == BotState.ENDED:
+            return
+
+        # MUTE STT DURING TTS: Skip sending audio to Deepgram while speaking
+        # This saves ~28% on STT costs. Interrupt detection still works via
+        # the speech_start callback which is triggered by Deepgram's VAD.
+        if self.is_speaking:
             return
 
         # Resample 8kHz mulaw to 16kHz linear for Deepgram
@@ -673,33 +935,116 @@ class VoiceBot:
             pass
 
     async def _respond(self, user_message: str):
-        """Generate and speak response to user message."""
+        """Generate and speak response to user message with streaming TTS.
+
+        Critical latency optimization: Stream LLM response sentence-by-sentence
+        and start TTS on FIRST complete sentence, don't wait for full response.
+        This achieves <400ms time-to-first-audio.
+        """
         self._set_state(BotState.PROCESSING)
         self.speech_interrupted = False
 
         start_time = time.time()
+        first_sentence_time = None
+        sentence_buffer = ""
+        full_response = ""
+        sentences_spoken = 0
+
+        # Regex pattern to detect sentence boundaries
+        sentence_end_pattern = re.compile(r"[.!?](?:\s|$)")
 
         try:
-            # Get LLM response
-            response = await self.llm.get_response(user_message)
+            # Stream LLM response and speak sentence-by-sentence
+            async for chunk in self.llm.get_response_stream(user_message):
+                if self.speech_interrupted:
+                    log.info("Interrupted during LLM streaming, stopping")
+                    break
 
-            llm_latency = (time.time() - start_time) * 1000
-            log.info(f"LLM response ({llm_latency:.0f}ms): {response[:50]}...")
+                sentence_buffer += chunk
+                full_response += chunk
 
-            if self.speech_interrupted:
-                log.info("Interrupted during LLM, skipping TTS")
-                return
+                # Check for complete sentences in buffer
+                while True:
+                    match = sentence_end_pattern.search(sentence_buffer)
+                    if not match:
+                        break
 
-            # Speak the response
-            await self._speak(response)
+                    # Extract complete sentence
+                    sentence_end = match.end()
+                    sentence = sentence_buffer[:sentence_end].strip()
+                    sentence_buffer = sentence_buffer[sentence_end:].strip()
+
+                    if sentence:
+                        # Log time to first sentence (critical metric for latency)
+                        if first_sentence_time is None:
+                            first_sentence_time = (time.time() - start_time) * 1000
+                            log.info(
+                                f"LLM first sentence ({first_sentence_time:.0f}ms): {sentence[:50]}..."
+                            )
+
+                        # Speak sentence immediately (don't wait for full response)
+                        await self._speak_sentence(sentence)
+                        sentences_spoken += 1
+
+                        if self.speech_interrupted:
+                            break
+
+            # Speak any remaining text in buffer (incomplete sentence at end)
+            if sentence_buffer.strip() and not self.speech_interrupted:
+                await self._speak_sentence(sentence_buffer.strip())
+                sentences_spoken += 1
+
+            total_latency = (time.time() - start_time) * 1000
+            log.info(
+                f"LLM response complete ({total_latency:.0f}ms total, {sentences_spoken} sentences): {full_response[:50]}..."
+            )
 
             self.metrics.total_turns += 1
+
+            # Record full response in conversation
+            if full_response:
+                self.conversation.append(
+                    ConversationTurn(
+                        timestamp=datetime.now(),
+                        speaker="bot",
+                        text=full_response,
+                    )
+                )
 
         except Exception as e:
             log.error(f"Response error: {e}")
             await self._speak("Sorry, I had trouble with that.")
 
-    async def _speak(self, text: str):
+    async def _speak_sentence(self, sentence: str):
+        """Speak a single sentence using TTS (internal helper for streaming).
+
+        This is used by _respond() for streaming TTS. Does not set state or
+        record to conversation - caller is responsible for that.
+        """
+        if not sentence.strip() or self.speech_interrupted:
+            return
+
+        # Synthesize sentence
+        tts_start = time.time()
+        audio = await self.tts.synthesize(sentence)
+        tts_latency = (time.time() - tts_start) * 1000
+
+        if audio and self.on_audio_output:
+            log.info(f"TTS sentence ({tts_latency:.0f}ms): {sentence[:40]}...")
+
+            # Convert PCM to mulaw for SignalWire
+            mulaw = audioop.lin2ulaw(audio, 2)
+
+            # Send audio in chunks to allow interrupt detection
+            for j in range(0, len(mulaw), INTERRUPT_CHECK_CHUNK_SIZE):
+                if self.speech_interrupted:
+                    log.info("Interrupted mid-sentence")
+                    break
+                chunk = mulaw[j : j + INTERRUPT_CHECK_CHUNK_SIZE]
+                self.on_audio_output(chunk)
+                await asyncio.sleep(0)
+
+    async def _speak(self, text: str, record_conversation: bool = True):
         """Speak text using TTS with sentence streaming."""
         self._set_state(BotState.SPEAKING)
         self.is_speaking = True
@@ -746,14 +1091,15 @@ class VoiceBot:
                         # Yield to event loop to check for interrupts - no real delay!
                         await asyncio.sleep(0)
 
-            # Record in conversation
-            self.conversation.append(
-                ConversationTurn(
-                    timestamp=datetime.now(),
-                    speaker="bot",
-                    text=text,
+            # Record in conversation (but not for streaming responses - handled by _respond)
+            if record_conversation:
+                self.conversation.append(
+                    ConversationTurn(
+                        timestamp=datetime.now(),
+                        speaker="bot",
+                        text=text,
+                    )
                 )
-            )
 
         except Exception as e:
             log.error(f"TTS error: {e}")

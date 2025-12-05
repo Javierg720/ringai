@@ -13,7 +13,12 @@ import time
 
 # Import utilities
 from utils.storage import get_db
-from utils.styling import apply_ios_styling, get_status_badge, get_status_dot, render_sidebar
+from utils.styling import (
+    apply_ios_styling,
+    get_status_badge,
+    get_status_dot,
+    render_sidebar,
+)
 from core.dialer import get_dialer
 
 # Apply iOS styling and render sidebar
@@ -62,32 +67,60 @@ def render_campaigns_table():
     campaigns = db.get_all_campaigns()
 
     if not campaigns:
-        st.info("No campaigns found. Create your first campaign to get started!")
+        st.markdown(
+            """
+            <div style="
+                background: #1e1e1e;
+                border-radius: 12px;
+                border: 1px solid rgba(255,255,255,0.06);
+                border-top: 3px solid #007AFF;
+                padding: 3rem;
+                text-align: center;
+                color: rgba(255,255,255,0.7);
+            ">
+                <div style="font-size: 2.5rem; margin-bottom: 1rem;">📋</div>
+                <div style="font-size: 1.25rem; margin-bottom: 0.5rem; color: #007AFF;">No Campaigns Yet</div>
+                <div style="font-size: 0.9rem;">Create your first campaign to start dialing</div>
+            </div>
+        """,
+            unsafe_allow_html=True,
+        )
+        st.markdown("")
+        if st.button(
+            "➕ Create Campaign", key="empty_state_create_campaign", type="primary"
+        ):
+            st.session_state["show_create_form"] = True
+            st.rerun()
         return
 
     # Build table data
     table_data = []
     for campaign in campaigns:
-        campaign_id = campaign['id']
+        campaign_id = campaign["id"]
         leads_count = get_campaign_leads_count(campaign_id)
-        answered_pct = format_answered_percentage(campaign['answered'], campaign['total_calls'])
+        answered_pct = format_answered_percentage(
+            campaign["answered"], campaign["total_calls"]
+        )
 
-        table_data.append({
-            'ID': campaign_id,
-            'Name': campaign['name'],
-            'Status': get_campaign_status_badge(campaign['status']),
-            'Bots': campaign.get('bot_count', 0),
-            'Leads': leads_count,
-            'Calls': campaign['total_calls'],
-            'Answered': answered_pct,
-            'Ratio': f"{campaign['ratio']:.1f}x"
-        })
+        table_data.append(
+            {
+                "ID": campaign_id,
+                "Name": campaign["name"],
+                "Status": get_campaign_status_badge(campaign["status"]),
+                "Bots": campaign.get("bot_count", 0),
+                "Leads": leads_count,
+                "Calls": campaign["total_calls"],
+                "Answered": answered_pct,
+                "Ratio": f"{campaign['ratio']:.1f}x",
+            }
+        )
 
     # Create DataFrame
     df = pd.DataFrame(table_data)
 
     # Display table with custom styling
-    st.markdown("""
+    st.markdown(
+        """
         <style>
         .campaigns-table {
             background: var(--ios-bg-card);
@@ -98,32 +131,41 @@ def render_campaigns_table():
             margin-bottom: 2rem;
         }
         </style>
-    """, unsafe_allow_html=True)
+    """,
+        unsafe_allow_html=True,
+    )
 
     # Display table header
-    st.markdown('<h3 style="color: #007AFF;">Active Campaigns</h3>', unsafe_allow_html=True)
+    st.markdown(
+        '<h3 style="color: #007AFF;">Active Campaigns</h3>', unsafe_allow_html=True
+    )
 
     # Display each campaign as a card with controls
     for idx, campaign in enumerate(campaigns):
-        campaign_id = campaign['id']
+        campaign_id = campaign["id"]
         leads_count = get_campaign_leads_count(campaign_id)
-        answered_pct = format_answered_percentage(campaign['answered'], campaign['total_calls'])
+        answered_pct = format_answered_percentage(
+            campaign["answered"], campaign["total_calls"]
+        )
 
         with st.container():
             col1, col2, col3, col4, col5, col6 = st.columns([2, 1.5, 1, 1, 1, 2])
 
             with col1:
                 st.markdown(f"**{campaign['name']}**")
-                st.markdown(get_campaign_status_badge(campaign['status']), unsafe_allow_html=True)
+                st.markdown(
+                    get_campaign_status_badge(campaign["status"]),
+                    unsafe_allow_html=True,
+                )
 
             with col2:
-                st.metric("Bots Assigned", campaign.get('bot_count', 0))
+                st.metric("Bots Assigned", campaign.get("bot_count", 0))
 
             with col3:
                 st.metric("Leads", leads_count)
 
             with col4:
-                st.metric("Calls", campaign['total_calls'])
+                st.metric("Calls", campaign["total_calls"])
 
             with col5:
                 st.metric("Answered", answered_pct)
@@ -133,50 +175,103 @@ def render_campaigns_table():
                 btn_row1_col1, btn_row1_col2 = st.columns(2)
 
                 with btn_row1_col1:
-                    if campaign['status'] == 'running' or campaign['status'] == 'active':
-                        if st.button("Pause", key=f"pause_{campaign_id}", help="Pause campaign", use_container_width=True):
-                            db.update_campaign(campaign_id, status='paused')
+                    if (
+                        campaign["status"] == "running"
+                        or campaign["status"] == "active"
+                    ):
+                        if st.button(
+                            "Pause",
+                            key=f"pause_{campaign_id}",
+                            help="Pause campaign",
+                            use_container_width=True,
+                        ):
+                            db.update_campaign(campaign_id, status="paused")
                             st.rerun()
                     else:
-                        if st.button("Start", key=f"start_{campaign_id}", help="Start campaign", use_container_width=True):
-                            db.update_campaign(campaign_id, status='running')
+                        if st.button(
+                            "Start",
+                            key=f"start_{campaign_id}",
+                            help="Start campaign",
+                            use_container_width=True,
+                        ):
+                            db.update_campaign(campaign_id, status="running")
                             st.rerun()
 
                 with btn_row1_col2:
-                    if st.button("Stop", key=f"stop_{campaign_id}", help="Stop campaign", use_container_width=True):
-                        db.update_campaign(campaign_id, status='stopped')
+                    if st.button(
+                        "Stop",
+                        key=f"stop_{campaign_id}",
+                        help="Stop campaign",
+                        use_container_width=True,
+                    ):
+                        db.update_campaign(campaign_id, status="stopped")
                         st.rerun()
 
                 btn_row2_col1, btn_row2_col2 = st.columns(2)
 
                 with btn_row2_col1:
-                    if st.button("Edit", key=f"settings_{campaign_id}", help="Campaign settings", use_container_width=True):
-                        st.session_state[f'edit_campaign_{campaign_id}'] = True
+                    if st.button(
+                        "Edit",
+                        key=f"settings_{campaign_id}",
+                        help="Campaign settings",
+                        use_container_width=True,
+                    ):
+                        st.session_state[f"edit_campaign_{campaign_id}"] = True
 
                 with btn_row2_col2:
-                    if st.button("Delete", key=f"delete_{campaign_id}", help="Delete campaign", use_container_width=True):
-                        if st.session_state.get(f'confirm_delete_{campaign_id}'):
-                            db.delete_campaign(campaign_id)
-                            st.session_state[f'confirm_delete_{campaign_id}'] = False
+                    # Check if we're in confirmation mode for this campaign
+                    if st.session_state.get(f"confirm_delete_campaign_{campaign_id}"):
+                        # Show confirmation buttons
+                        st.markdown(f"**Delete '{campaign['name']}'?**")
+                        confirm_col1, confirm_col2 = st.columns(2)
+                        with confirm_col1:
+                            if st.button(
+                                "Yes",
+                                key=f"confirm_yes_{campaign_id}",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                db.delete_campaign(campaign_id)
+                                st.session_state[
+                                    f"confirm_delete_campaign_{campaign_id}"
+                                ] = False
+                                st.rerun()
+                        with confirm_col2:
+                            if st.button(
+                                "Cancel",
+                                key=f"confirm_cancel_{campaign_id}",
+                                use_container_width=True,
+                            ):
+                                st.session_state[
+                                    f"confirm_delete_campaign_{campaign_id}"
+                                ] = False
+                                st.rerun()
+                    else:
+                        if st.button(
+                            "Delete",
+                            key=f"delete_{campaign_id}",
+                            help="Delete campaign",
+                            use_container_width=True,
+                        ):
+                            st.session_state[
+                                f"confirm_delete_campaign_{campaign_id}"
+                            ] = True
                             st.rerun()
-                        else:
-                            st.session_state[f'confirm_delete_{campaign_id}'] = True
-                            st.warning("Click again to confirm deletion")
 
             # Ratio slider for active campaigns
-            if campaign['status'] in ['running', 'active', 'paused']:
+            if campaign["status"] in ["running", "active", "paused"]:
                 st.markdown("**Dialing Ratio**")
                 new_ratio = st.slider(
                     "Ratio",
                     min_value=1.0,
                     max_value=5.0,
-                    value=float(campaign['ratio']),
+                    value=float(campaign["ratio"]),
                     step=0.1,
                     key=f"ratio_{campaign_id}",
-                    label_visibility="collapsed"
+                    label_visibility="collapsed",
                 )
 
-                if new_ratio != campaign['ratio']:
+                if new_ratio != campaign["ratio"]:
                     db.update_campaign(campaign_id, ratio=new_ratio)
                     # Update dialer ratio if this campaign is active
                     try:
@@ -188,27 +283,27 @@ def render_campaigns_table():
             st.markdown("---")
 
         # Campaign edit expander
-        if st.session_state.get(f'edit_campaign_{campaign_id}'):
+        if st.session_state.get(f"edit_campaign_{campaign_id}"):
             with st.expander(f"Edit Campaign: {campaign['name']}", expanded=True):
                 render_edit_campaign_form(campaign)
 
 
 def render_edit_campaign_form(campaign: Dict):
     """Render form to edit existing campaign."""
-    campaign_id = campaign['id']
+    campaign_id = campaign["id"]
 
     with st.form(f"edit_campaign_form_{campaign_id}"):
         st.markdown("### Edit Campaign")
 
         # Campaign name
-        name = st.text_input("Campaign Name", value=campaign['name'])
+        name = st.text_input("Campaign Name", value=campaign["name"])
 
         # Bot count
         bot_count = st.number_input(
             "Number of Bots",
             min_value=1,
             max_value=20,
-            value=campaign.get('bot_count', 1)
+            value=campaign.get("bot_count", 1),
         )
 
         # Dialing ratio
@@ -216,15 +311,15 @@ def render_edit_campaign_form(campaign: Dict):
             "Dialing Ratio (lines per agent)",
             min_value=1.0,
             max_value=5.0,
-            value=float(campaign['ratio']),
-            step=0.1
+            value=float(campaign["ratio"]),
+            step=0.1,
         )
 
         # Caller ID
         caller_id = st.text_input(
             "Caller ID",
-            value=campaign.get('caller_id', ''),
-            placeholder="e.g., Company Name <+1234567890>"
+            value=campaign.get("caller_id", ""),
+            placeholder="e.g., Company Name <+1234567890>",
         )
 
         col1, col2 = st.columns(2)
@@ -234,13 +329,10 @@ def render_edit_campaign_form(campaign: Dict):
                 try:
                     db = get_db()
                     db.update_campaign(
-                        campaign_id,
-                        name=name,
-                        bot_count=bot_count,
-                        ratio=ratio
+                        campaign_id, name=name, bot_count=bot_count, ratio=ratio
                     )
                     st.success("Campaign updated successfully!")
-                    st.session_state[f'edit_campaign_{campaign_id}'] = False
+                    st.session_state[f"edit_campaign_{campaign_id}"] = False
                     time.sleep(1)
                     st.rerun()
                 except Exception as e:
@@ -248,7 +340,7 @@ def render_edit_campaign_form(campaign: Dict):
 
         with col2:
             if st.form_submit_button("Cancel"):
-                st.session_state[f'edit_campaign_{campaign_id}'] = False
+                st.session_state[f"edit_campaign_{campaign_id}"] = False
                 st.rerun()
 
 
@@ -261,8 +353,7 @@ def render_create_campaign_form():
 
         # Campaign name
         name = st.text_input(
-            "Campaign Name *",
-            placeholder="e.g., Summer 2025 Outreach"
+            "Campaign Name *", placeholder="e.g., Summer 2025 Outreach"
         )
 
         # Select leads
@@ -270,17 +361,19 @@ def render_create_campaign_form():
 
         if all_leads:
             lead_options = {
-                f"{lead['name'] or 'Unknown'} - {lead['phone']}": lead['id']
+                f"{lead['name'] or 'Unknown'} - {lead['phone']}": lead["id"]
                 for lead in all_leads
             }
 
             selected_leads = st.multiselect(
                 "Select Leads",
                 options=list(lead_options.keys()),
-                help="Select leads to assign to this campaign"
+                help="Select leads to assign to this campaign",
             )
         else:
-            st.info("No unassigned leads available. Add leads first from the Leads page.")
+            st.info(
+                "No unassigned leads available. Add leads first from the Leads page."
+            )
             selected_leads = []
 
         # Select AI Agent for this campaign
@@ -288,18 +381,20 @@ def render_create_campaign_form():
         selected_agent_id = None
 
         if all_agents:
-            agent_options = {agent['name']: agent['id'] for agent in all_agents}
+            agent_options = {agent["name"]: agent["id"] for agent in all_agents}
             agent_names = ["Select an agent..."] + list(agent_options.keys())
             selected_agent_name = st.selectbox(
                 "AI Agent *",
                 options=agent_names,
-                help="Select the AI agent that will handle calls for this campaign"
+                help="Select the AI agent that will handle calls for this campaign",
             )
             if selected_agent_name != "Select an agent...":
                 selected_agent_id = agent_options[selected_agent_name]
             bot_count = 1  # Default to 1 bot
         else:
-            st.warning("No agents available. Create an agent first from the Agents page.")
+            st.warning(
+                "No agents available. Create an agent first from the Agents page."
+            )
             bot_count = 1
 
         # Dialing ratio slider
@@ -309,14 +404,14 @@ def render_create_campaign_form():
             max_value=5.0,
             value=2.0,
             step=0.1,
-            help="Higher ratio = more aggressive dialing. 1.0 = one call per agent."
+            help="Higher ratio = more aggressive dialing. 1.0 = one call per agent.",
         )
 
         # Caller ID
         caller_id = st.text_input(
             "Caller ID",
             placeholder="e.g., ringai <+1234567890>",
-            help="Caller ID displayed to recipients"
+            help="Caller ID displayed to recipients",
         )
 
         # Submit button
@@ -329,7 +424,7 @@ def render_create_campaign_form():
             cancel = st.form_submit_button("Cancel")
 
         if cancel:
-            st.session_state['show_create_form'] = False
+            st.session_state["show_create_form"] = False
             st.rerun()
 
         if submitted:
@@ -344,22 +439,26 @@ def render_create_campaign_form():
                         name=name,
                         bot_count=bot_count,
                         ratio=ratio,
-                        agent_id=selected_agent_id
+                        agent_id=selected_agent_id,
                     )
 
                     if campaign_id:
                         # Assign selected leads to campaign
                         if selected_leads:
-                            lead_ids = [lead_options[lead_name] for lead_name in selected_leads]
+                            lead_ids = [
+                                lead_options[lead_name] for lead_name in selected_leads
+                            ]
                             for lead_id in lead_ids:
                                 db.update_lead(lead_id, campaign_id=campaign_id)
 
                         st.success(f"Campaign '{name}' created successfully!")
-                        st.session_state['show_create_form'] = False
+                        st.session_state["show_create_form"] = False
                         time.sleep(1)
                         st.rerun()
                     else:
-                        st.error("Campaign name already exists. Please choose a different name.")
+                        st.error(
+                            "Campaign name already exists. Please choose a different name."
+                        )
                 except Exception as e:
                     st.error(f"Failed to create campaign: {e}")
 
@@ -368,17 +467,21 @@ def render_real_time_stats():
     """Render real-time campaign statistics."""
     db = get_db()
 
-    st.markdown('<h3 style="color: #007AFF;">Real-Time Statistics</h3>', unsafe_allow_html=True)
+    st.markdown(
+        '<h3 style="color: #007AFF;">Real-Time Statistics</h3>', unsafe_allow_html=True
+    )
 
     # Get all campaigns
     campaigns = db.get_all_campaigns()
 
     # Calculate aggregate stats
     total_campaigns = len(campaigns)
-    active_campaigns = len([c for c in campaigns if c['status'] in ['running', 'active']])
-    total_calls = sum(c['total_calls'] for c in campaigns)
-    total_answered = sum(c['answered'] for c in campaigns)
-    total_leads = sum(get_campaign_leads_count(c['id']) for c in campaigns)
+    active_campaigns = len(
+        [c for c in campaigns if c["status"] in ["running", "active"]]
+    )
+    total_calls = sum(c["total_calls"] for c in campaigns)
+    total_answered = sum(c["answered"] for c in campaigns)
+    total_leads = sum(get_campaign_leads_count(c["id"]) for c in campaigns)
 
     # Calculate overall answered percentage
     overall_answered_pct = format_answered_percentage(total_answered, total_calls)
@@ -411,16 +514,16 @@ def render_real_time_stats():
         col1, col2, col3, col4 = st.columns(4)
 
         with col1:
-            st.metric("Active Bots", dialer_stats.get('active_bots', 0))
+            st.metric("Active Bots", dialer_stats.get("active_bots", 0))
 
         with col2:
-            st.metric("Idle Bots", dialer_stats.get('idle_bots', 0))
+            st.metric("Idle Bots", dialer_stats.get("idle_bots", 0))
 
         with col3:
-            st.metric("Active Calls", dialer_stats.get('active_calls', 0))
+            st.metric("Active Calls", dialer_stats.get("active_calls", 0))
 
         with col4:
-            st.metric("Calls/Hour", dialer_stats.get('calls_per_hour', 0))
+            st.metric("Calls/Hour", dialer_stats.get("calls_per_hour", 0))
 
     except Exception as e:
         # Dialer might not be initialized
@@ -432,7 +535,9 @@ def main():
 
     # Page header
     st.markdown('<h1 style="color: #007AFF;">Campaigns</h1>', unsafe_allow_html=True)
-    st.markdown("Manage dialing campaigns, assign bots, and monitor performance in real-time.")
+    st.markdown(
+        "Manage dialing campaigns, assign bots, and monitor performance in real-time."
+    )
 
     # Real-time stats
     render_real_time_stats()
@@ -444,10 +549,10 @@ def main():
 
     with col2:
         if st.button("Create Campaign", type="primary", use_container_width=True):
-            st.session_state['show_create_form'] = True
+            st.session_state["show_create_form"] = True
 
     # Show create form if button clicked
-    if st.session_state.get('show_create_form'):
+    if st.session_state.get("show_create_form"):
         with st.expander("Create New Campaign", expanded=True):
             render_create_campaign_form()
         st.markdown("---")
@@ -455,43 +560,30 @@ def main():
     # Campaigns table
     render_campaigns_table()
 
-    # Auto-refresh for real-time updates
-    if st.session_state.get('auto_refresh', True):
-        st.markdown("""
+    # Manual refresh button with live indicator
+    st.markdown("---")
+    refresh_col1, refresh_col2 = st.columns([3, 1])
+
+    with refresh_col1:
+        st.markdown(
+            """
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="display: inline-block; width: 8px; height: 8px; background: #30D158; border-radius: 50%; box-shadow: 0 0 8px #30D158; animation: pulse 2s infinite;"></span>
+                <span style="color: rgba(255, 255, 255, 0.9); font-size: 0.875rem;">Live Updates Active</span>
+            </div>
             <style>
-            .auto-refresh-indicator {
-                position: fixed;
-                bottom: 20px;
-                right: 20px;
-                background: var(--ios-bg-card);
-                backdrop-filter: blur(40px) saturate(180%);
-                border: 1px solid var(--ios-border);
-                border-radius: 20px;
-                padding: 0.5rem 1rem;
-                font-size: 0.875rem;
-                color: rgba(255, 255, 255, 0.9);
-                z-index: 1000;
-            }
-            .auto-refresh-indicator .status-dot-green {
-                display: inline-block;
-                width: 8px;
-                height: 8px;
-                background: var(--ios-green);
-                border-radius: 50%;
-                margin-right: 0.5rem;
-                box-shadow: 0 0 8px var(--ios-green);
-                animation: pulse 2s infinite;
+            @keyframes pulse {
+                0%, 100% { opacity: 1; }
+                50% { opacity: 0.5; }
             }
             </style>
-            <div class="auto-refresh-indicator">
-                <span class="status-dot-green"></span>
-                Live Updates Active
-            </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
 
-        # Auto-refresh every 5 seconds
-        time.sleep(5)
-        st.rerun()
+    with refresh_col2:
+        if st.button("🔄 Refresh", key="manual_refresh", use_container_width=True):
+            st.rerun()
 
 
 if __name__ == "__main__":

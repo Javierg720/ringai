@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 import json
 
 
@@ -114,6 +114,9 @@ class DatabaseManager:
             # Enable WAL mode for concurrent read/write access
             # WAL allows readers and writers to operate concurrently
             conn.execute("PRAGMA journal_mode=WAL")
+
+            # Enable foreign key constraint enforcement
+            conn.execute("PRAGMA foreign_keys=ON")
 
             # Set busy timeout to 30 seconds before giving up on locked database
             conn.execute("PRAGMA busy_timeout=30000")
@@ -355,6 +358,26 @@ class DatabaseManager:
                 "CREATE INDEX IF NOT EXISTS idx_compliance_violations_type ON compliance_violations(violation_type)"
             )
 
+            # Critical indexes for dialer hot path and query optimization
+            # Dialer hot path: get next lead to call
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_leads_dialer_queue 
+                ON leads(campaign_id, status, attempts, last_called)
+                WHERE status IN ('new', 'retry')
+            """)
+
+            # Call history time queries
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_created 
+                ON call_history(created_at DESC)
+            """)
+
+            # Call history by campaign with time ordering
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_campaign_time 
+                ON call_history(campaign_id, created_at DESC)
+            """)
+
             conn.commit()
 
     # ==================== LEADS CRUD ====================
@@ -524,6 +547,79 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
             return cursor.rowcount > 0
+
+    def bulk_create_leads(
+        self, leads: List[Dict], campaign_id: Optional[int] = None
+    ) -> Tuple[int, int]:
+        """Bulk insert leads efficiently.
+
+        Uses executemany with INSERT OR IGNORE for duplicate handling.
+        All inserts happen in a single transaction for performance.
+
+        Args:
+            leads: List of lead dictionaries with keys matching lead fields
+                   (phone, firstname, lastname, name, email, company, etc.)
+            campaign_id: Optional campaign ID to assign to all leads
+
+        Returns:
+            Tuple of (inserted_count, skipped_count)
+        """
+        if not leads:
+            return (0, 0)
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Get count before insert
+            cursor.execute("SELECT COUNT(*) FROM leads")
+            count_before = cursor.fetchone()[0]
+
+            # Prepare data for bulk insert
+            insert_data = []
+            for lead in leads:
+                # Auto-generate name from firstname + lastname if not provided
+                name = lead.get("name")
+                if not name and (lead.get("firstname") or lead.get("lastname")):
+                    name = f"{lead.get('firstname', '')} {lead.get('lastname', '')}".strip()
+
+                insert_data.append(
+                    (
+                        lead.get("phone"),
+                        name,
+                        lead.get("email"),
+                        campaign_id
+                        if campaign_id is not None
+                        else lead.get("campaign_id"),
+                        lead.get("firstname"),
+                        lead.get("lastname"),
+                        lead.get("company"),
+                        lead.get("address1"),
+                        lead.get("city"),
+                        lead.get("state"),
+                        lead.get("zip") or lead.get("zip_code"),
+                        lead.get("data_source"),
+                    )
+                )
+
+            # Bulk insert with INSERT OR IGNORE to skip duplicates
+            cursor.executemany(
+                """
+                INSERT OR IGNORE INTO leads 
+                (phone, name, email, campaign_id, firstname, lastname,
+                 company, address1, city, state, zip, data_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                insert_data,
+            )
+
+            # Get count after insert
+            cursor.execute("SELECT COUNT(*) FROM leads")
+            count_after = cursor.fetchone()[0]
+
+            inserted = count_after - count_before
+            skipped = len(leads) - inserted
+
+            return (inserted, skipped)
 
     # ==================== CAMPAIGNS CRUD ====================
 
@@ -903,6 +999,28 @@ class DatabaseManager:
             cursor.execute("DELETE FROM dnc_list WHERE phone = ?", (phone,))
             return cursor.rowcount > 0
 
+    def check_dnc_batch(self, phones: List[str]) -> Set[str]:
+        """Check multiple phone numbers against DNC list in a single query.
+
+        Args:
+            phones: List of phone numbers to check
+
+        Returns:
+            Set of phone numbers that are on the DNC list
+        """
+        if not phones:
+            return set()
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            # Use parameterized IN clause for batch lookup
+            placeholders = ",".join("?" * len(phones))
+            cursor.execute(
+                f"SELECT phone FROM dnc_list WHERE phone IN ({placeholders})",
+                phones,
+            )
+            return {row[0] for row in cursor.fetchall()}
+
     # ==================== SETTINGS CRUD ====================
 
     def set_setting(self, key: str, value: Any) -> bool:
@@ -967,6 +1085,49 @@ class DatabaseManager:
                 except (json.JSONDecodeError, TypeError):
                     settings[row[0]] = row[1]
             return settings
+
+    # ==================== CONNECTION MANAGEMENT ====================
+
+    def close_thread_connection(self) -> None:
+        """Close the database connection for the current thread.
+
+        Should be called when a thread is done with database operations
+        to free up resources. The connection will be recreated automatically
+        if the thread needs to access the database again.
+        """
+        conn = getattr(self._local, "connection", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass  # Ignore errors on close
+            finally:
+                self._local.connection = None
+
+    def checkpoint_and_close(self) -> None:
+        """Checkpoint the WAL file and close all connections.
+
+        This should be called during graceful shutdown to ensure all
+        WAL data is written to the main database file. After calling
+        this method, the database manager should not be used.
+        """
+        conn = getattr(self._local, "connection", None)
+        if conn is None:
+            # Create a temporary connection for checkpoint
+            conn = sqlite3.connect(str(self.DB_PATH), timeout=30.0)
+
+        try:
+            # Checkpoint WAL to main database file
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.commit()
+        except Exception:
+            pass  # Ignore checkpoint errors
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self._local.connection = None
 
 
 # Global database manager instance with thread-safe singleton

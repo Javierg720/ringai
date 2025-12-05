@@ -2,21 +2,43 @@
 Sonus AI - Predictive Dialer
 Bot pool management with ratio-based predictive dialing
 Handles 1-20 concurrent bots, campaigns, lead queues, and compliance
+
+Features:
+- Campaign-level concurrency limits
+- Daily/hourly call caps per number (TCPA compliance)
+- Exponential backoff retry logic
+- Timezone-aware calling hours enforcement
 """
 
 import asyncio
 import heapq
 import logging
+import random
+import re
 from typing import Dict, List, Optional, Set, Any, Tuple
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from enum import Enum
 from collections import defaultdict, deque
 import time
 
+import pytz
+
 # Memory management constants
 MAX_CALL_TIMESTAMPS = 7200  # Keep 2 hours of timestamps (assuming ~1 call/second max)
 MAX_CALL_DURATIONS = 1000  # Keep last 1000 call durations
+MAX_CALL_FREQUENCY_ENTRIES = 100  # Max entries per phone in frequency tracker
+
+# Retry configuration
+DEFAULT_MAX_RETRY_ATTEMPTS = 3
+RETRY_BASE_SECONDS = 60  # 1 minute base for exponential backoff
+RETRY_MAX_SECONDS = 3600  # 1 hour max backoff
+
+# TCPA compliance defaults
+DEFAULT_MAX_CALLS_PER_DAY = 3
+DEFAULT_MAX_CALLS_PER_HOUR = 1
+CALLING_HOURS_START = dt_time(8, 0)  # 8:00 AM local
+CALLING_HOURS_END = dt_time(21, 0)  # 9:00 PM local
 
 # Telephony manager - SignalWire Cloud only (Asterisk removed)
 from core.signalwire_manager import get_signalwire_manager as get_telephony_manager
@@ -108,6 +130,10 @@ class Campaign:
     extension: str = "1000"
     caller_id: str = ""
     agent_id: Optional[int] = None  # ID of the AI agent to use for this campaign
+    # Campaign-level limits
+    max_concurrent_calls: int = 10  # Max simultaneous calls for this campaign
+    max_calls_per_day_per_number: int = DEFAULT_MAX_CALLS_PER_DAY  # TCPA compliance
+    max_calls_per_hour_per_number: int = DEFAULT_MAX_CALLS_PER_HOUR  # Anti-harassment
 
 
 @dataclass
@@ -167,6 +193,19 @@ class PredictiveDialer:
         self.stats = DialerStats()
         self.call_timestamps: deque[float] = deque(maxlen=MAX_CALL_TIMESTAMPS)
         self.call_durations: deque[float] = deque(maxlen=MAX_CALL_DURATIONS)
+
+        # Campaign concurrency tracking
+        self.campaign_concurrency: Dict[str, int] = defaultdict(
+            int
+        )  # Active calls per campaign
+
+        # Call frequency tracking for TCPA compliance (phone -> [(timestamp, campaign_id), ...])
+        self.call_frequency: Dict[str, deque] = defaultdict(
+            lambda: deque(maxlen=MAX_CALL_FREQUENCY_ENTRIES)
+        )
+
+        # Retry configuration
+        self.max_retry_attempts: int = DEFAULT_MAX_RETRY_ATTEMPTS
 
         # Compliance checker for DNC/TCPA enforcement
         self.compliance = get_compliance_checker()
@@ -239,6 +278,12 @@ class PredictiveDialer:
         async with self.lock:
             if campaign_id in self.campaigns:
                 raise ValueError(f"Campaign {campaign_id} already exists")
+
+            # Validate caller_id format to prevent carrier rejections
+            if caller_id:
+                valid, reason = self._validate_caller_id(caller_id)
+                if not valid:
+                    raise ValueError(reason)
 
             campaign = Campaign(
                 campaign_id=campaign_id,
@@ -500,6 +545,183 @@ class PredictiveDialer:
         """Get current dialing ratio"""
         return self.ratio
 
+    # ========== TCPA Compliance Helpers ==========
+
+    def _validate_caller_id(self, caller_id: str) -> Tuple[bool, str]:
+        """Validate caller ID format (E.164 or empty for default)."""
+        if not caller_id:
+            return True, "OK"
+
+        # E.164: +[country][number] where number is 1-14 digits
+        e164_pattern = r"^\+[1-9]\d{1,14}$"
+        if re.match(e164_pattern, caller_id):
+            return True, "OK"
+
+        # US 10-digit
+        us_pattern = r"^\d{10}$"
+        if re.match(us_pattern, caller_id):
+            return True, "OK"
+
+        return False, f"Invalid caller_id format: {caller_id}"
+
+    def _check_call_frequency(
+        self, phone: str, campaign: "Campaign"
+    ) -> Tuple[bool, str]:
+        """
+        Check if we can call this number based on frequency limits.
+        TCPA limits: Generally 3 calls per day, 1 per hour to avoid harassment.
+
+        Args:
+            phone: Normalized phone number
+            campaign: Campaign with configured limits
+
+        Returns:
+            (allowed, reason) tuple
+        """
+        now = time.time()
+        history = self.call_frequency.get(phone, deque())
+
+        # Count calls in last hour
+        hour_ago = now - 3600
+        calls_last_hour = sum(1 for ts, _ in history if ts > hour_ago)
+        max_hourly = campaign.max_calls_per_hour_per_number
+        if calls_last_hour >= max_hourly:
+            return False, f"Exceeded hourly limit ({calls_last_hour}/{max_hourly})"
+
+        # Count calls today (midnight to now in local time)
+        # Use UTC midnight as cutoff for simplicity
+        today_start = (
+            datetime.now()
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .timestamp()
+        )
+        calls_today = sum(1 for ts, _ in history if ts > today_start)
+        max_daily = campaign.max_calls_per_day_per_number
+        if calls_today >= max_daily:
+            return False, f"Exceeded daily limit ({calls_today}/{max_daily})"
+
+        return True, "OK"
+
+    def _record_call_attempt(self, phone: str, campaign_id: str):
+        """Record a call attempt for frequency tracking."""
+        self.call_frequency[phone].append((time.time(), campaign_id))
+
+    def _check_timezone_calling_hours(self, phone: str) -> Tuple[bool, str]:
+        """
+        Check if current time is within TCPA calling hours (8am-9pm local time)
+        for the phone number's timezone.
+
+        Uses area code to determine timezone (US numbers only).
+        Non-US numbers default to allowing the call.
+
+        Args:
+            phone: Phone number to check
+
+        Returns:
+            (allowed, reason) tuple
+        """
+        # Use compliance checker's timezone logic
+        try:
+            tz_name = self.compliance.get_timezone_for_number(phone)
+            tz = pytz.timezone(tz_name)
+            local_time = datetime.now(tz).time()
+
+            if local_time < CALLING_HOURS_START:
+                return (
+                    False,
+                    f"Before calling hours (local time: {local_time.strftime('%I:%M %p')}, starts at 8:00 AM)",
+                )
+            if local_time > CALLING_HOURS_END:
+                return (
+                    False,
+                    f"After calling hours (local time: {local_time.strftime('%I:%M %p')}, ends at 9:00 PM)",
+                )
+
+            return True, "OK"
+        except Exception as e:
+            log.warning(f"Timezone check failed for {phone}: {e}, allowing call")
+            return True, "OK"
+
+    def _get_retry_cooldown(self, attempts: int) -> float:
+        """
+        Calculate exponential backoff delay for retries.
+
+        Backoff schedule:
+        - Attempt 1: 60 seconds (1 minute)
+        - Attempt 2: 180 seconds (3 minutes)
+        - Attempt 3: 540 seconds (9 minutes)
+        - Capped at 3600 seconds (1 hour)
+
+        Args:
+            attempts: Number of previous attempts
+
+        Returns:
+            Cooldown in seconds before next attempt
+        """
+        return min(RETRY_BASE_SECONDS * (3**attempts), RETRY_MAX_SECONDS)
+
+    def _requeue_lead_with_backoff(self, lead: "Lead", reason: str):
+        """
+        Re-queue a lead for later retry with updated attempt count.
+
+        Args:
+            lead: Lead to re-queue
+            reason: Reason for re-queue (for logging)
+        """
+        lead.attempts += 1
+        lead.last_attempt = datetime.now()
+
+        if lead.attempts < self.max_retry_attempts:
+            # Re-add to queue with same priority
+            self._lead_counter += 1
+            heapq.heappush(
+                self.lead_queues[lead.campaign_id],
+                (-lead.priority, self._lead_counter, lead),
+            )
+            cooldown = self._get_retry_cooldown(lead.attempts)
+            log.info(
+                f"Re-queued lead {lead.lead_id} for retry #{lead.attempts} "
+                f"(reason: {reason}, cooldown: {cooldown}s)"
+            )
+        else:
+            log.warning(
+                f"Lead {lead.lead_id} exceeded max retry attempts ({self.max_retry_attempts}), "
+                f"final reason: {reason}"
+            )
+
+    def _cleanup_bot_after_block(self, bot: "BotInstance"):
+        """Clean up bot state after a blocked call attempt."""
+        if bot.current_lead:
+            self.leads_in_progress.discard(bot.current_lead.lead_id)
+            # Decrement campaign concurrency if we incremented it
+            campaign_id = bot.current_lead.campaign_id
+            if campaign_id in self.campaign_concurrency:
+                self.campaign_concurrency[campaign_id] = max(
+                    0, self.campaign_concurrency[campaign_id] - 1
+                )
+            bot.current_lead = None
+        bot.state = BotState.IDLE
+
+    async def _cleanup_call_frequency(self):
+        """Remove stale entries from call_frequency dict (called from stats loop)."""
+        now = time.time()
+        cutoff = now - 86400  # 24 hours
+
+        stale_phones = []
+        for phone, history in self.call_frequency.items():
+            # Remove entries older than 24 hours
+            while history and history[0][0] < cutoff:
+                history.popleft()
+            # Mark empty histories for removal
+            if not history:
+                stale_phones.append(phone)
+
+        for phone in stale_phones:
+            del self.call_frequency[phone]
+
+        if stale_phones:
+            log.debug(f"Cleaned up {len(stale_phones)} stale call frequency entries")
+
     def _calculate_lines_needed(self) -> int:
         """
         Calculate how many lines should be dialing based on ratio
@@ -602,12 +824,22 @@ class PredictiveDialer:
     # ========== Core Dialing Logic ==========
 
     async def _dialer_loop(self):
-        """Main dialer loop - assigns leads to bots based on ratio"""
+        """Main dialer loop - assigns leads to bots based on ratio.
+
+        Uses jitter to prevent thundering herd when multiple dialers are running.
+        """
         log.info("Dialer loop started")
+
+        # Random initial jitter 0-200ms to desync from other processes
+        initial_jitter = random.uniform(0, 0.2)
+        await asyncio.sleep(initial_jitter)
 
         while not self.shutdown_event.is_set():
             try:
-                await asyncio.sleep(0.5)  # Check every 500ms
+                # Add jitter to each cycle: 400-600ms instead of fixed 500ms
+                # This prevents synchronized polling that causes thundering herd
+                jitter = random.uniform(-0.1, 0.1)
+                await asyncio.sleep(0.5 + jitter)
 
                 # Calculate how many lines should be dialing
                 lines_needed = self._calculate_lines_needed()
@@ -637,7 +869,7 @@ class PredictiveDialer:
 
     async def _dispatch_leads(self, count: int):
         """
-        Dispatch leads to idle bots
+        Dispatch leads to idle bots with campaign concurrency enforcement.
 
         Args:
             count: Number of leads to dispatch
@@ -645,7 +877,7 @@ class PredictiveDialer:
         async with self.lock:
             dispatched = 0
 
-            # Find idle bots
+            # Find idle bots assigned to running campaigns
             idle_bots = [
                 bot
                 for bot in self.bots.values()
@@ -656,19 +888,47 @@ class PredictiveDialer:
                 if dispatched >= count:
                     break
 
+                campaign_id = bot.campaign_id
+                if not campaign_id:
+                    continue
+
+                campaign = self.campaigns.get(campaign_id)
+                if not campaign or campaign.state != CampaignState.RUNNING:
+                    continue
+
+                # CHECK CAMPAIGN CONCURRENCY LIMIT
+                current_concurrent = self.campaign_concurrency.get(campaign_id, 0)
+                max_concurrent = campaign.max_concurrent_calls
+                if current_concurrent >= max_concurrent:
+                    log.debug(
+                        f"Campaign {campaign_id} at concurrency limit "
+                        f"({current_concurrent}/{max_concurrent}), skipping bot {bot.bot_id}"
+                    )
+                    continue
+
                 # Get next lead from queue for this bot's campaign
-                lead = self._get_next_lead(bot.campaign_id)
+                lead = self._get_next_lead(campaign_id)
 
                 if lead:
                     bot.current_lead = lead
                     bot.state = BotState.DIALING
                     self.leads_in_progress.add(lead.lead_id)
+                    self.campaign_concurrency[campaign_id] += 1  # INCREMENT CONCURRENCY
                     dispatched += 1
-                    log.debug(f"Dispatched lead {lead.lead_id} to bot {bot.bot_id}")
+                    log.debug(
+                        f"Dispatched lead {lead.lead_id} to bot {bot.bot_id} "
+                        f"(campaign concurrency: {current_concurrent + 1}/{max_concurrent})"
+                    )
 
     def _get_next_lead(self, campaign_id: str) -> Optional[Lead]:
         """
-        Get next lead for a campaign from priority queue
+        Get next lead for a campaign from priority queue with retry awareness.
+
+        Implements:
+        - Skip leads already in progress
+        - Respect exponential backoff cooldown for retries
+        - Skip leads that exceeded max retry attempts
+        - Re-queue leads in cooldown for later processing
 
         Args:
             campaign_id: Campaign identifier
@@ -680,14 +940,43 @@ class PredictiveDialer:
         if not heap:
             return None
 
-        # Pop leads until we find one not in progress, or heap is empty
+        now = datetime.now()
+        skipped_for_cooldown: List[Tuple[int, int, Lead]] = []
+        result = None
+
+        # Pop leads until we find an eligible one
         while heap:
             neg_priority, counter, lead = heapq.heappop(heap)
-            if lead.lead_id not in self.leads_in_progress:
-                return lead
-            # Lead is in progress (shouldn't happen normally), skip it
 
-        return None
+            # Skip if already in progress
+            if lead.lead_id in self.leads_in_progress:
+                continue
+
+            # Check if lead exceeded max retry attempts
+            if lead.attempts >= self.max_retry_attempts:
+                log.debug(
+                    f"Lead {lead.lead_id} exceeded max attempts ({lead.attempts}), skipping permanently"
+                )
+                continue
+
+            # Check if lead is in retry cooldown
+            if lead.last_attempt and lead.attempts > 0:
+                cooldown = self._get_retry_cooldown(lead.attempts - 1)
+                time_since_last = (now - lead.last_attempt).total_seconds()
+                if time_since_last < cooldown:
+                    # Still in cooldown, save for re-queue
+                    skipped_for_cooldown.append((neg_priority, counter, lead))
+                    continue
+
+            # Found an eligible lead
+            result = lead
+            break
+
+        # Re-queue leads that were skipped due to cooldown
+        for item in skipped_for_cooldown:
+            heapq.heappush(heap, item)
+
+        return result
 
     async def _bot_worker(self, bot_id: str):
         """
@@ -746,20 +1035,60 @@ class PredictiveDialer:
 
     async def _initiate_call(self, bot: BotInstance):
         """
-        Initiate outbound call for bot
+        Initiate outbound call for bot with full TCPA compliance checks.
+
+        Compliance checks performed (in order):
+        1. Campaign validity check
+        2. Call frequency limits (daily/hourly per number)
+        3. Timezone calling hours (8am-9pm local)
+        4. DNC list and opt-out check
 
         Args:
             bot: Bot instance
         """
         try:
             lead = bot.current_lead
-            if not lead or lead.campaign_id not in self.campaigns:
+            if not lead:
                 bot.state = BotState.IDLE
+                return
+
+            if lead.campaign_id not in self.campaigns:
+                log.warning(
+                    f"Campaign {lead.campaign_id} deleted - blocking call to {lead.phone_number}"
+                )
+                self._cleanup_bot_after_block(bot)
                 return
 
             campaign = self.campaigns[lead.campaign_id]
 
-            # CRITICAL: Check compliance before dialing (DNC list, TCPA hours, opt-outs)
+            # CHECK 1: Call frequency limits (TCPA - max calls per day/hour)
+            freq_allowed, freq_reason = self._check_call_frequency(
+                lead.phone_number, campaign
+            )
+            if not freq_allowed:
+                log.warning(
+                    f"FREQUENCY BLOCK: {lead.phone_number} - {freq_reason} "
+                    f"(campaign={campaign.campaign_id}, lead={lead.lead_id})"
+                )
+                self._requeue_lead_with_backoff(lead, f"frequency_limit: {freq_reason}")
+                self._cleanup_bot_after_block(bot)
+                return
+
+            # CHECK 2: Timezone calling hours (8am-9pm local time)
+            tz_allowed, tz_reason = self._check_timezone_calling_hours(
+                lead.phone_number
+            )
+            if not tz_allowed:
+                log.warning(
+                    f"TIMEZONE BLOCK: {lead.phone_number} - {tz_reason} "
+                    f"(campaign={campaign.campaign_id}, lead={lead.lead_id})"
+                )
+                # Re-queue with backoff - will be retried when in calling hours
+                self._requeue_lead_with_backoff(lead, f"timezone: {tz_reason}")
+                self._cleanup_bot_after_block(bot)
+                return
+
+            # CHECK 3: DNC list, TCPA compliance (existing compliance checker)
             # Violations can result in $500-$1500 fines per call under TCPA
             try:
                 allowed, reason = self.compliance.check_number(lead.phone_number)
@@ -773,11 +1102,8 @@ class PredictiveDialer:
                     campaign.failed_calls += 1
                     bot.failed_calls += 1
 
-                    # Clean up and move to next lead
-                    if lead.lead_id in self.leads_in_progress:
-                        self.leads_in_progress.discard(lead.lead_id)
-                    bot.current_lead = None
-                    bot.state = BotState.IDLE
+                    # DNC blocks are permanent - don't re-queue
+                    self._cleanup_bot_after_block(bot)
                     return
             except Exception as compliance_error:
                 # Fail-safe: if compliance check errors, DO NOT dial
@@ -786,10 +1112,8 @@ class PredictiveDialer:
                     f"COMPLIANCE ERROR for {lead.phone_number}: {compliance_error} - "
                     f"Blocking call as fail-safe"
                 )
-                if lead.lead_id in self.leads_in_progress:
-                    self.leads_in_progress.discard(lead.lead_id)
-                bot.current_lead = None
-                bot.state = BotState.ERROR
+                self._cleanup_bot_after_block(bot)
+                bot.state = BotState.ERROR  # Override to ERROR for monitoring
                 return
 
             # Originate call via Telephony Manager (SignalWire or Asterisk)
@@ -853,11 +1177,14 @@ class PredictiveDialer:
                     lead.attempts += 1
                     lead.last_attempt = datetime.now()
 
-                    # Track call
+                    # Track call for statistics
                     self.call_timestamps.append(time.time())
                     self.stats.total_calls_today += 1
                     bot.total_calls += 1
                     campaign.total_calls += 1
+
+                    # Record call attempt for TCPA frequency tracking
+                    self._record_call_attempt(lead.phone_number, campaign.campaign_id)
 
                     log.info(f"Call initiated: {bot.bot_id} -> {lead.phone_number}")
                 else:
@@ -874,23 +1201,49 @@ class PredictiveDialer:
             log.error(f"Error initiating call: {e}")
             bot.state = BotState.ERROR
 
-    async def _wrapup_call(self, bot: BotInstance):
+    async def _wrapup_call(self, bot: BotInstance, call_disposition: str = "unknown"):
         """
-        Wrap up after call completion
+        Wrap up after call completion with disposition-aware delays.
 
         Args:
             bot: Bot instance
+            call_disposition: Call outcome (answered, no_answer, busy, voicemail, failed)
         """
         try:
-            # Clean up
+            # Clean up and decrement campaign concurrency
             if bot.current_lead:
+                campaign_id = bot.current_lead.campaign_id
                 self.leads_in_progress.discard(bot.current_lead.lead_id)
+
+                # DECREMENT CAMPAIGN CONCURRENCY
+                if campaign_id in self.campaign_concurrency:
+                    self.campaign_concurrency[campaign_id] = max(
+                        0, self.campaign_concurrency[campaign_id] - 1
+                    )
+
+                # Handle retry for failed calls
+                if call_disposition in ("no_answer", "busy", "failed"):
+                    self._requeue_lead_with_backoff(bot.current_lead, call_disposition)
+
                 bot.current_lead = None
 
             bot.channel_id = None
 
-            # Brief pause before next call
-            await asyncio.sleep(2)
+            # Disposition-aware delay for optimal throughput:
+            # - no_answer/busy: 0.5s (quick retry to next lead)
+            # - answered: 2.0s (agent needs mental break after conversation)
+            # - voicemail: 1.0s (moderate pause)
+            # - failed/error: 3.0s (backoff for system issues)
+            delays = {
+                "no_answer": 0.5,
+                "busy": 0.5,
+                "answered": 2.0,
+                "voicemail": 1.0,
+                "failed": 3.0,
+                "unknown": 1.0,
+            }
+            delay = delays.get(call_disposition, 1.0)
+            await asyncio.sleep(delay)
 
             # Return to idle
             bot.state = BotState.IDLE
@@ -952,11 +1305,20 @@ class PredictiveDialer:
     # ========== Monitoring ==========
 
     async def _stats_loop(self):
-        """Background task to update statistics"""
+        """Background task to update statistics and clean up stale data."""
         log.info("Stats loop started")
+        cleanup_counter = 0
 
         while not self.shutdown_event.is_set():
             try:
+                cleanup_counter += 1
+
+                # Every 60 cycles (10 minutes), clean up call frequency tracking
+                # This prevents unbounded memory growth from phone number tracking
+                if cleanup_counter >= 60:
+                    cleanup_counter = 0
+                    await self._cleanup_call_frequency()
+
                 # Note: call_timestamps and call_durations are now deques with maxlen,
                 # so they automatically evict old entries when full. No manual cleanup needed.
                 # The deque maxlen handles memory bounds automatically.

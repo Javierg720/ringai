@@ -659,6 +659,86 @@ def apply_ios_styling():
     st.markdown(get_ios_css(), unsafe_allow_html=True)
 
 
+def show_loading_skeleton(rows: int = 3) -> None:
+    """
+    Display loading skeleton placeholders with pulsing animation.
+
+    Args:
+        rows: Number of skeleton rows to display (default 3)
+    """
+    import streamlit as st
+
+    skeleton_css = """
+    <style>
+    @keyframes skeleton-pulse {
+        0% { opacity: 0.4; }
+        50% { opacity: 0.7; }
+        100% { opacity: 0.4; }
+    }
+    .skeleton-container {
+        padding: 1rem 0;
+    }
+    .skeleton-row {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        margin-bottom: 1rem;
+        padding: 1rem;
+        background: #1e1e1e;
+        border-radius: 12px;
+        border: 1px solid rgba(255,255,255,0.06);
+    }
+    .skeleton-avatar {
+        width: 40px;
+        height: 40px;
+        background: linear-gradient(90deg, #2a2a2a 25%, #3a3a3a 50%, #2a2a2a 75%);
+        background-size: 200% 100%;
+        border-radius: 50%;
+        animation: skeleton-pulse 1.5s ease-in-out infinite;
+    }
+    .skeleton-content {
+        flex: 1;
+    }
+    .skeleton-line {
+        height: 12px;
+        background: linear-gradient(90deg, #2a2a2a 25%, #3a3a3a 50%, #2a2a2a 75%);
+        background-size: 200% 100%;
+        border-radius: 6px;
+        animation: skeleton-pulse 1.5s ease-in-out infinite;
+        margin-bottom: 8px;
+    }
+    .skeleton-line:last-child {
+        margin-bottom: 0;
+        width: 60%;
+    }
+    .skeleton-line.short {
+        width: 40%;
+    }
+    .skeleton-line.medium {
+        width: 70%;
+    }
+    </style>
+    """
+
+    skeleton_html = skeleton_css + '<div class="skeleton-container">'
+
+    for i in range(rows):
+        skeleton_html += f"""
+        <div class="skeleton-row" style="animation-delay: {i * 0.1}s;">
+            <div class="skeleton-avatar"></div>
+            <div class="skeleton-content">
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line medium"></div>
+                <div class="skeleton-line short"></div>
+            </div>
+        </div>
+        """
+
+    skeleton_html += "</div>"
+
+    st.markdown(skeleton_html, unsafe_allow_html=True)
+
+
 def render_sidebar(current_page: str = None):
     """Render the shared sidebar navigation."""
     import streamlit as st

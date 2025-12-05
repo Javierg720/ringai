@@ -172,6 +172,8 @@ class ActiveCallsManager:
         Returns:
             Number of expired calls removed
         """
+        # Collect expired calls under lock
+        expired = []
         async with self._lock:
             now = time.time()
             expired = [
@@ -180,21 +182,25 @@ class ActiveCallsManager:
                 if now - start_time > self._ttl_seconds
             ]
 
+            # Remove from dict while holding lock
             for sid, bot in expired:
                 del self._calls[sid]
                 logger.warning(
                     f"Removed expired call {sid} (exceeded TTL of {self._ttl_seconds}s)"
                 )
-                # Attempt to stop the bot, but don't block on errors
-                try:
-                    asyncio.create_task(bot.stop())
-                except Exception as e:
-                    logger.error(f"Error stopping expired bot {sid}: {e}")
 
-            if expired:
-                logger.info(f"Cleaned up {len(expired)} expired calls")
+        # Stop bots AFTER releasing lock to prevent deadlock
+        # (bot.stop() may need to acquire this lock via cleanup callbacks)
+        for sid, bot in expired:
+            try:
+                await bot.stop()
+            except Exception as e:
+                logger.error(f"Error stopping expired bot {sid}: {e}")
 
-            return len(expired)
+        if expired:
+            logger.info(f"Cleaned up {len(expired)} expired calls")
+
+        return len(expired)
 
     async def contains(self, call_sid: str) -> bool:
         """Check if a call exists in active calls."""
@@ -245,6 +251,9 @@ active_calls_manager = ActiveCallsManager()
 class MediaStreamHandler:
     """Handles a single SignalWire media stream connection."""
 
+    # Audio backpressure: max pending audio sends to prevent OOM
+    _audio_semaphore = asyncio.Semaphore(50)
+
     def __init__(
         self,
         websocket: WebSocket,
@@ -270,6 +279,8 @@ class MediaStreamHandler:
         self._pending_audio_tasks: set[asyncio.Task] = set()
         # Track if we successfully added to active_calls_manager
         self._registered_in_manager = False
+        # Track consecutive keepalive failures for stale connection detection
+        self._keepalive_failures = 0
 
     def _extract_greeting(self, prompt: str, lead_name: str = "there") -> Optional[str]:
         """
@@ -310,6 +321,7 @@ class MediaStreamHandler:
 
     async def send_keepalive(self):
         """Send empty media packet every 3s to prevent SignalWire timeout."""
+        MAX_KEEPALIVE_FAILURES = 3
         while self.is_active:
             await asyncio.sleep(3)
             try:
@@ -326,7 +338,29 @@ class MediaStreamHandler:
                             }
                         )
                     )
-            except Exception:
+                    # Reset failure counter on success
+                    self._keepalive_failures = 0
+                else:
+                    # Connection not ready, count as failure
+                    self._keepalive_failures += 1
+                    logger.warning(
+                        f"Keepalive failed for {self.call_sid}: connection not ready "
+                        f"(failures: {self._keepalive_failures}/{MAX_KEEPALIVE_FAILURES})"
+                    )
+            except Exception as e:
+                self._keepalive_failures += 1
+                logger.warning(
+                    f"Keepalive exception for {self.call_sid}: {e} "
+                    f"(failures: {self._keepalive_failures}/{MAX_KEEPALIVE_FAILURES})"
+                )
+
+            # Check for stale connection after too many failures
+            if self._keepalive_failures >= MAX_KEEPALIVE_FAILURES:
+                logger.error(
+                    f"Stale connection detected for {self.call_sid}: "
+                    f"{self._keepalive_failures} consecutive keepalive failures, marking inactive"
+                )
+                self.is_active = False
                 break
 
     async def handle_start_event(self, message: dict):
@@ -522,12 +556,25 @@ class MediaStreamHandler:
         await self.cleanup()
 
     def _sync_audio_output(self, pcm_chunk: bytes):
-        """Sync wrapper to schedule async audio output."""
-        task = asyncio.create_task(self.on_bot_audio_output(pcm_chunk))
+        """Sync wrapper to schedule async audio output with backpressure."""
+        # Check semaphore to prevent OOM from too many pending audio sends
+        if self._audio_semaphore.locked():
+            logger.warning(
+                f"Audio backpressure: dropping chunk for {self.call_sid} "
+                f"(max pending sends reached)"
+            )
+            return
+
+        task = asyncio.create_task(self._send_audio_with_backpressure(pcm_chunk))
         # Store task reference to prevent GC during execution
         self._pending_audio_tasks.add(task)
         # Add done callback for cleanup and error logging
         task.add_done_callback(self._on_audio_task_done)
+
+    async def _send_audio_with_backpressure(self, pcm_chunk: bytes):
+        """Send audio with semaphore-based backpressure."""
+        async with self._audio_semaphore:
+            await self.on_bot_audio_output(pcm_chunk)
 
     def _on_audio_task_done(self, task: asyncio.Task):
         """Callback to handle audio task completion, cleanup, and log any exceptions."""
@@ -576,8 +623,18 @@ class MediaStreamHandler:
                 "media": {"payload": payload},
             }
 
-            # Send to SignalWire
-            await self.websocket.send_text(json.dumps(media_message))
+            # Send to SignalWire with timeout to prevent hangs
+            try:
+                await asyncio.wait_for(
+                    self.websocket.send_text(json.dumps(media_message)), timeout=5.0
+                )
+            except asyncio.TimeoutError:
+                logger.error(
+                    f"WebSocket send timeout for call {self.call_sid}, marking inactive"
+                )
+                self.is_active = False
+                return
+
             logger.debug(
                 f"Sent {len(mulaw_chunk)}B mulaw "
                 f"(stream: {self.stream_sid}, call: {self.call_sid})"
@@ -691,9 +748,17 @@ async def media_stream_endpoint(
 
     try:
         while True:
-            # Receive message from SignalWire
+            # Receive message from SignalWire with timeout to prevent zombie connections
             try:
-                data = await websocket.receive_text()
+                data = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=60.0,  # 60 second timeout
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"WebSocket receive timeout for call {call_sid}, closing connection"
+                )
+                break
             except WebSocketDisconnect:
                 logger.info(f"WebSocket disconnected for call {call_sid}")
                 break
@@ -773,3 +838,46 @@ async def cleanup_expired_calls() -> int:
         Number of expired calls removed
     """
     return await active_calls_manager.cleanup_expired()
+
+
+# Background cleanup task reference
+_cleanup_task: Optional[asyncio.Task] = None
+
+
+async def _periodic_cleanup_loop():
+    """Background task that periodically cleans up expired calls."""
+    CLEANUP_INTERVAL = 300  # 5 minutes
+    logger.info(f"Starting periodic cleanup task (interval: {CLEANUP_INTERVAL}s)")
+
+    while True:
+        try:
+            await asyncio.sleep(CLEANUP_INTERVAL)
+            expired_count = await cleanup_expired_calls()
+            if expired_count > 0:
+                logger.info(f"Periodic cleanup removed {expired_count} expired call(s)")
+        except asyncio.CancelledError:
+            logger.info("Periodic cleanup task cancelled")
+            break
+        except Exception as e:
+            logger.error(f"Error in periodic cleanup: {e}")
+
+
+async def start_periodic_cleanup():
+    """Start the periodic cleanup background task."""
+    global _cleanup_task
+    if _cleanup_task is None or _cleanup_task.done():
+        _cleanup_task = asyncio.create_task(_periodic_cleanup_loop())
+        logger.info("Periodic cleanup task started")
+
+
+async def stop_periodic_cleanup():
+    """Stop the periodic cleanup background task."""
+    global _cleanup_task
+    if _cleanup_task is not None and not _cleanup_task.done():
+        _cleanup_task.cancel()
+        try:
+            await _cleanup_task
+        except asyncio.CancelledError:
+            pass
+        logger.info("Periodic cleanup task stopped")
+    _cleanup_task = None

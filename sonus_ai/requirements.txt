@@ -8,3 +8,4 @@ pandas
 python-dotenv
 numpy
 miniaudio>=1.59
+websocket-client>=1.6.0

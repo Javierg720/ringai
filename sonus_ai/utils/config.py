@@ -31,6 +31,9 @@ class Config(BaseSettings):
     GROQ_API_KEY: str = ""
     DEEPGRAM_API_KEY: str = ""
 
+    # API Security
+    API_SECRET_KEY: str = ""  # Set for production API key authentication
+
     # Piper TTS Configuration
     PIPER_MODEL_PATH: str = "/usr/share/piper/models/en_US-lessac-medium.onnx"
 
@@ -41,6 +44,9 @@ class Config(BaseSettings):
     # Security Configuration
     # Set to False in development to skip webhook signature validation
     WEBHOOK_SIGNATURE_VALIDATION: bool = True
+
+    # Callback Number for voicemails
+    CALLBACK_NUMBER: str = "7864435511"
 
     # Telephony Backend Toggle
     # True = SignalWire Cloud, False = Asterisk AMI
