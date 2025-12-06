@@ -505,6 +505,13 @@ class MediaStreamHandler:
                 f"VoiceBot created for call {self.call_sid} with custom prompt: {bool(system_prompt)}, call_type={self.call_type}"
             )
 
+            # Set caller info for SMS functionality (only for human calls, not voicemail)
+            if self.to_number and self.call_type == "human":
+                self.bot.set_caller_info(
+                    phone=self.to_number, name=self.lead_name or "there"
+                )
+                logger.info(f"Caller info set for SMS: {self.to_number}")
+
             # Start keep-alive task to prevent SignalWire timeout
             self.keepalive_task = asyncio.create_task(self.send_keepalive())
 

@@ -94,7 +94,7 @@ async def send_application_link(to: str, lead_name: str = "there") -> dict:
     Returns:
         dict with response
     """
-    message = f"Hey {lead_name}! Here's your quick 60-second application for working capital: https://fundexpress.app/apply"
+    message = f"Hey {lead_name}! Here's your quick 60-second application: https://merchantfundexpress.com/ava-application"
     return await send_sms(to, message)
 
 

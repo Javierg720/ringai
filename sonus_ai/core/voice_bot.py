@@ -26,6 +26,14 @@ MAX_CONVERSATION_TURNS = 50  # Maximum conversation turns to keep
 MAX_LLM_HISTORY_TOKENS = 4000  # Approximate max tokens for LLM history
 CHARS_PER_TOKEN = 4  # Approximate characters per token
 
+# Dollar amount detection pattern
+DOLLAR_AMOUNT_PATTERN = re.compile(
+    r"\$?\d{1,3}(?:,?\d{3})*(?:\.\d{2})?"  # $50,000 or 50000 or 50,000.00
+    r"|(?:(?:fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)\s*)+"  # word amounts
+    r"|\d+\s*(?:k|K|grand|thousand|mil|million)",  # 50k, 100 thousand, etc.
+    re.IGNORECASE,
+)
+
 # =============================================================================
 # CONSENT DISCLAIMER - Must be played at start of every call
 # =============================================================================
@@ -770,6 +778,11 @@ class VoiceBot:
         # Task tracking to prevent fire-and-forget issues
         self._response_task: Optional[asyncio.Task] = None
 
+        # SMS tracking - phone number and whether app link was sent
+        self.caller_phone: Optional[str] = None
+        self.caller_name: str = "there"
+        self.app_link_sent: bool = False
+
         log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
 
     def _default_prompt(self) -> str:
@@ -777,6 +790,56 @@ class VoiceBot:
 - Use short sentences suitable for phone calls
 - Be helpful and professional
 - If you don't understand, ask for clarification"""
+
+    def set_caller_info(self, phone: str, name: str = "there"):
+        """Set caller phone number and name for SMS functionality."""
+        self.caller_phone = phone
+        self.caller_name = name
+        log.info(f"Bot {self.bot_id}: caller info set - phone={phone}, name={name}")
+
+    def _contains_dollar_amount(self, text: str) -> bool:
+        """Check if text contains a dollar amount or money reference."""
+        # Check regex pattern
+        if DOLLAR_AMOUNT_PATTERN.search(text):
+            return True
+        # Also check for common money phrases
+        money_phrases = [
+            "i need",
+            "looking for",
+            "want",
+            "could use",
+            "around",
+            "about",
+            "maybe",
+            "probably",
+            "at least",
+            "up to",
+        ]
+        text_lower = text.lower()
+        has_money_context = any(phrase in text_lower for phrase in money_phrases)
+        has_number = bool(re.search(r"\d+", text))
+        return has_money_context and has_number
+
+    async def _send_application_link(self):
+        """Send application link via SMS if not already sent."""
+        if self.app_link_sent or not self.caller_phone:
+            return
+
+        try:
+            from utils.sms import send_application_link
+
+            result = await send_application_link(self.caller_phone, self.caller_name)
+            if result.get("success"):
+                self.app_link_sent = True
+                log.info(
+                    f"Bot {self.bot_id}: Application link sent to {self.caller_phone}"
+                )
+            else:
+                log.error(
+                    f"Bot {self.bot_id}: Failed to send SMS: {result.get('error')}"
+                )
+        except Exception as e:
+            log.error(f"Bot {self.bot_id}: SMS error: {e}")
 
     def _set_state(self, new_state: BotState):
         """Update bot state and notify callback."""
@@ -900,6 +963,13 @@ class VoiceBot:
 
         # Process final transcripts
         if is_final:
+            # Check for dollar amount and send application link
+            if not self.app_link_sent and self._contains_dollar_amount(transcript):
+                log.info(
+                    f"Bot {self.bot_id}: Dollar amount detected in '{transcript}' - sending app link"
+                )
+                asyncio.create_task(self._send_application_link())
+
             self.conversation.append(
                 ConversationTurn(
                     timestamp=datetime.now(),
