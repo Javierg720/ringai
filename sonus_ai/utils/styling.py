@@ -1,5 +1,5 @@
 """
-ringai - Clean Dark Dashboard Styling
+Sonus AI - Clean Dark Dashboard Styling
 Modern dark theme with orange/coral accents.
 """
 
@@ -174,60 +174,158 @@ def get_ios_css() -> str:
         box-shadow: none !important;
     }
 
-    /* Selectbox/Dropdown styling */
-    .stSelectbox [data-baseweb="select"] > div {
-        background: var(--bg-card) !important;
-        border-color: var(--border-color) !important;
+    /* ==================== SELECTBOX/DROPDOWN COMPLETE FIX ==================== */
+    
+    /* Main selectbox container */
+    .stSelectbox > div > div,
+    .stSelectbox [data-baseweb="select"],
+    .stSelectbox [data-baseweb="select"] > div,
+    [data-baseweb="select"] {
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+        border-color: rgba(255, 255, 255, 0.1) !important;
     }
 
-    .stSelectbox [data-baseweb="select"] > div > div {
-        color: var(--text-primary) !important;
+    /* Selectbox input/display area */
+    .stSelectbox [data-baseweb="select"] > div,
+    [data-baseweb="select"] > div:first-child {
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+        color: #ffffff !important;
     }
 
-    /* Dropdown menu options */
-    [data-baseweb="popover"] {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border-color) !important;
+    /* Selected value text */
+    .stSelectbox [data-baseweb="select"] > div > div,
+    .stSelectbox [data-baseweb="select"] span,
+    [data-baseweb="select"] > div > div > div,
+    [data-baseweb="select"] span {
+        color: #ffffff !important;
+        background: transparent !important;
     }
 
-    [data-baseweb="menu"] {
-        background: var(--bg-card) !important;
+    /* Dropdown arrow/icon */
+    .stSelectbox svg,
+    [data-baseweb="select"] svg {
+        fill: #ffffff !important;
+        color: #ffffff !important;
     }
 
-    [data-baseweb="menu"] li {
-        background: var(--bg-card) !important;
-        color: var(--text-primary) !important;
+    /* Dropdown menu container */
+    [data-baseweb="popover"],
+    [data-baseweb="popover"] > div,
+    [data-baseweb="menu"],
+    [data-baseweb="menu"] > div,
+    ul[role="listbox"],
+    div[role="listbox"] {
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
     }
 
-    [data-baseweb="menu"] li:hover {
-        background: var(--bg-card-hover) !important;
-    }
-
-    [role="listbox"] {
-        background: var(--bg-card) !important;
-    }
-
+    /* Dropdown menu items */
+    [data-baseweb="menu"] li,
+    [data-baseweb="menu"] ul li,
+    li[role="option"],
+    div[role="option"],
     [role="option"] {
-        background: var(--bg-card) !important;
-        color: var(--text-primary) !important;
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+        color: #ffffff !important;
     }
 
-    [role="option"]:hover {
-        background: var(--bg-card-hover) !important;
+    /* Dropdown menu item hover */
+    [data-baseweb="menu"] li:hover,
+    [data-baseweb="menu"] ul li:hover,
+    li[role="option"]:hover,
+    div[role="option"]:hover,
+    [role="option"]:hover,
+    [role="option"][aria-selected="true"] {
+        background: #2a2a2a !important;
+        background-color: #2a2a2a !important;
+        color: #ffffff !important;
     }
 
-    /* Multiselect */
+    /* Listbox container */
+    [role="listbox"] {
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+    }
+
+    /* Fix any white inner divs in select */
+    [data-baseweb="select"] div,
+    [data-baseweb="popover"] div {
+        background-color: transparent !important;
+    }
+
+    /* Ensure text is visible */
+    [data-baseweb="select"] * {
+        color: #ffffff !important;
+    }
+
+    /* ==================== DATE PICKER FIX ==================== */
+    
+    .stDateInput > div > div > input,
+    [data-baseweb="input"] input {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    }
+
+    [data-baseweb="calendar"],
+    [data-baseweb="datepicker"],
+    [data-baseweb="datepicker"] > div {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+    }
+
+    [data-baseweb="calendar"] div,
+    [data-baseweb="datepicker"] div {
+        background: transparent !important;
+        color: #ffffff !important;
+    }
+
+    [data-baseweb="calendar"] button {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+    }
+
+    [data-baseweb="calendar"] button:hover {
+        background: #2a2a2a !important;
+    }
+
+    /* ==================== MULTISELECT FIX ==================== */
+    
     .stMultiSelect [data-baseweb="tag"] {
         background: var(--accent) !important;
         color: white !important;
     }
 
-    .stMultiSelect [data-baseweb="select"] > div {
-        background: var(--bg-card) !important;
-        border-color: var(--border-color) !important;
+    .stMultiSelect [data-baseweb="select"] > div,
+    .stMultiSelect > div > div {
+        background: #1e1e1e !important;
+        border-color: rgba(255, 255, 255, 0.1) !important;
     }
 
-    /* Text area */
+    .stMultiSelect input {
+        color: #ffffff !important;
+    }
+
+    /* ==================== NUMBER INPUT FIX ==================== */
+    
+    .stNumberInput > div > div > input {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    }
+
+    .stNumberInput button {
+        background: #2a2a2a !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    }
+
+    /* ==================== TEXT AREA ==================== */
+    
     .stTextArea > div > div > textarea {
         background: #0a0a0a !important;
         border: 1px solid var(--border-color) !important;
@@ -235,6 +333,67 @@ def get_ios_css() -> str:
         color: #ffffff !important;
         font-family: 'SF Mono', 'Monaco', monospace !important;
         font-size: 0.8rem !important;
+    }
+
+    /* ==================== RADIO BUTTONS ==================== */
+    
+    .stRadio > div {
+        background: transparent !important;
+    }
+
+    .stRadio label {
+        color: #ffffff !important;
+    }
+
+    .stRadio > div > div {
+        background: transparent !important;
+    }
+
+    /* ==================== CHECKBOX FIX ==================== */
+    
+    .stCheckbox > label > div {
+        background: transparent !important;
+    }
+
+    .stCheckbox span {
+        color: #ffffff !important;
+    }
+
+    /* ==================== INFO/WARNING/ERROR BOXES ==================== */
+    
+    .stAlert > div,
+    [data-testid="stAlert"] > div {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+    }
+
+    .stAlert p,
+    [data-testid="stAlert"] p {
+        color: #ffffff !important;
+    }
+
+    /* Info box */
+    .stInfo, div[data-testid="stInfo"] {
+        background: rgba(0, 122, 255, 0.1) !important;
+        border-left: 4px solid #007AFF !important;
+    }
+
+    /* Success box */
+    .stSuccess, div[data-testid="stSuccess"] {
+        background: rgba(48, 209, 88, 0.1) !important;
+        border-left: 4px solid #30D158 !important;
+    }
+
+    /* Warning box */
+    .stWarning, div[data-testid="stWarning"] {
+        background: rgba(255, 159, 10, 0.1) !important;
+        border-left: 4px solid #FF9F0A !important;
+    }
+
+    /* Error box */
+    .stError, div[data-testid="stError"] {
+        background: rgba(255, 59, 48, 0.1) !important;
+        border-left: 4px solid #FF3B30 !important;
     }
 
     /* ==================== METRICS ==================== */
@@ -353,18 +512,32 @@ def get_ios_css() -> str:
 
     /* ==================== EXPANDERS ==================== */
 
-    .streamlit-expanderHeader {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border-color) !important;
+    .streamlit-expanderHeader,
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] > div:first-child {
+        background: #1e1e1e !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
         border-radius: var(--radius) !important;
-        color: var(--text-primary) !important;
+        color: #ffffff !important;
     }
 
-    .streamlit-expanderContent {
-        background: var(--bg-card) !important;
-        border: 1px solid var(--border-color) !important;
+    .streamlit-expanderContent,
+    [data-testid="stExpander"] > div:last-child,
+    [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+        background: #1e1e1e !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
         border-top: none !important;
         border-radius: 0 0 var(--radius) var(--radius) !important;
+    }
+
+    [data-testid="stExpander"] p,
+    [data-testid="stExpander"] span,
+    [data-testid="stExpander"] div {
+        color: #ffffff !important;
+    }
+
+    [data-testid="stExpander"] svg {
+        fill: #ffffff !important;
     }
 
     /* ==================== SCROLLBAR ==================== */
@@ -621,6 +794,106 @@ def get_ios_css() -> str:
         font-size: 0.75rem !important;
     }
 
+    /* ==================== FORMS ==================== */
+    
+    [data-testid="stForm"],
+    .stForm {
+        background: #1e1e1e !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 16px !important;
+        padding: 1rem !important;
+    }
+
+    /* ==================== CATCH-ALL WHITE BACKGROUND FIX ==================== */
+    
+    /* Force dark background on any element with white/light background */
+    div[style*="background: white"],
+    div[style*="background-color: white"],
+    div[style*="background: rgb(255"],
+    div[style*="background-color: rgb(255"],
+    div[style*="background: #fff"],
+    div[style*="background-color: #fff"],
+    div[style*="background: #FFF"],
+    div[style*="background-color: #FFF"] {
+        background: #1e1e1e !important;
+        background-color: #1e1e1e !important;
+    }
+
+    /* Fix any remaining input containers */
+    [data-baseweb="base-input"],
+    [data-baseweb="input"] {
+        background: #1e1e1e !important;
+    }
+
+    [data-baseweb="base-input"] > div,
+    [data-baseweb="input"] > div {
+        background: #1e1e1e !important;
+    }
+
+    /* Fix icon containers in inputs */
+    [data-baseweb="base-input"] svg,
+    [data-baseweb="input"] svg {
+        fill: rgba(255, 255, 255, 0.7) !important;
+    }
+
+    /* Toast notifications */
+    [data-testid="stToast"],
+    .stToast {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    }
+
+    [data-testid="stToast"] div,
+    [data-testid="stToast"] p,
+    [data-testid="stToast"] span {
+        color: #ffffff !important;
+    }
+
+    /* Audio player */
+    audio {
+        background: #1e1e1e !important;
+        border-radius: 8px !important;
+    }
+
+    /* Ensure all generic containers stay dark */
+    .element-container > div,
+    .stMarkdown > div {
+        background: transparent !important;
+    }
+
+    /* Data editor */
+    [data-testid="stDataFrame"],
+    [data-testid="stDataFrameResizable"] {
+        background: #1e1e1e !important;
+    }
+
+    [data-testid="stDataFrame"] div,
+    [data-testid="stDataFrameResizable"] div {
+        background: transparent !important;
+    }
+
+    [data-testid="stDataFrame"] th,
+    [data-testid="stDataFrame"] td {
+        background: #1e1e1e !important;
+        color: #ffffff !important;
+        border-color: rgba(255, 255, 255, 0.1) !important;
+    }
+
+    /* Progress bar */
+    .stProgress > div > div {
+        background: #2a2a2a !important;
+    }
+
+    .stProgress > div > div > div {
+        background: var(--accent) !important;
+    }
+
+    /* Spinner */
+    .stSpinner > div {
+        border-color: var(--accent) transparent transparent transparent !important;
+    }
+
     </style>
     """
 
@@ -755,7 +1028,7 @@ def render_sidebar(current_page: str = None):
                 f"""
                 <div style='text-align: center; padding: 0 0 1rem 0;'>
                     <img src="data:image/png;base64,{logo_data}" style="width: 120px; height: auto;" />
-                    <p style='margin: 0.5rem 0 0 0; font-size: 1.4rem; font-weight: 700; color: #ffffff;'>ringai</p>
+                    <p style='margin: 0.5rem 0 0 0; font-size: 1.4rem; font-weight: 700; color: #ffffff;'>Sonus AI</p>
                 </div>
             """,
                 unsafe_allow_html=True,
@@ -765,7 +1038,7 @@ def render_sidebar(current_page: str = None):
                 """
                 <div style='text-align: center; padding: 0 0 1rem 0;'>
                     <h1 style='margin: 0; font-size: 1.2rem; color: #007AFF;'>
-                        ringai
+                        Sonus AI
                     </h1>
                     <p style='margin: 0.25rem 0 0 0; color: rgba(255, 255, 255, 0.7); font-size: 0.7rem;'>
                         AI Voice Automation

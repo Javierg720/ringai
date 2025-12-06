@@ -1,278 +1,394 @@
 """
-Call History Page - ringai
-Searchable call history with filters, recording playback, and transcript viewing.
+Call History Page - Sonus AI
+Paginated call logs with analytics AI: sentiment scoring, conversion prediction.
 """
 
 import streamlit as st
 import pandas as pd
 from datetime import datetime, timedelta
-import io
 
 from utils.storage import get_db
 from utils.styling import apply_ios_styling, render_sidebar
 
-# Apply iOS 18.2 dark mode styling
+# Try to import analytics
+try:
+    from utils.analytics import analyze_call_sync
+
+    ANALYTICS_AVAILABLE = True
+except ImportError:
+    ANALYTICS_AVAILABLE = False
+
+# Apply styling
 apply_ios_styling()
 render_sidebar("Call History")
 
-# Page configuration
 st.title("Call History")
 
 # Initialize database
 db = get_db()
 
-# Get all campaigns for filter dropdown
+# Pagination settings
+ITEMS_PER_PAGE = 25
+
+if "call_history_page" not in st.session_state:
+    st.session_state.call_history_page = 0
+
+# Get campaigns and agents for display
 campaigns = db.get_all_campaigns()
-campaign_dict = {c['id']: c['name'] for c in campaigns}
+campaign_dict = {c["id"]: c["name"] for c in campaigns}
 
-# Get all agents for filter dropdown
 agents = db.get_all_agents()
-agent_dict = {a['id']: a['name'] for a in agents}
+agent_dict = {a["id"]: a["name"] for a in agents}
 
-# Filters section
+# Filters
 st.markdown("### Filters")
-
 col1, col2, col3, col4 = st.columns(4)
 
 with col1:
-    # Date range filter
-    date_start = st.date_input(
-        "Start Date",
-        value=datetime.now() - timedelta(days=7),
-        help="Filter calls from this date"
+    status_filter = st.selectbox(
+        "Status",
+        ["All", "completed", "busy", "no-answer", "failed", "voicemail"],
+        key="status_filter",
     )
 
 with col2:
-    date_end = st.date_input(
-        "End Date",
-        value=datetime.now(),
-        help="Filter calls until this date"
+    disposition_filter = st.selectbox(
+        "Disposition",
+        ["All", "interested", "neutral", "not_interested", "callback", "dnc"],
+        key="disposition_filter",
     )
 
 with col3:
-    # Disposition filter
-    disposition_options = ["All", "answered", "no_answer", "voicemail", "busy", "failed"]
-    selected_disposition = st.selectbox(
-        "Disposition",
-        disposition_options,
-        help="Filter by call outcome"
+    date_range = st.selectbox(
+        "Date Range",
+        ["Today", "Last 7 Days", "Last 30 Days", "All Time"],
+        index=1,
+        key="date_range",
     )
 
 with col4:
-    # Campaign filter
-    campaign_options = ["All"] + [c['name'] for c in campaigns]
-    selected_campaign = st.selectbox(
-        "Campaign",
-        campaign_options,
-        help="Filter by campaign"
+    search_phone = st.text_input(
+        "Search Phone", placeholder="Enter number...", key="search_phone"
     )
 
-# Search box
-search_query = st.text_input(
-    "Search by phone number",
-    placeholder="Enter phone number...",
-    help="Search for specific phone number"
-)
+# Get call history
+call_history = db.get_call_history(limit=5000)
 
-# Get call history data
-call_history = db.get_call_history(limit=1000)
-
-# Convert to DataFrame for easier filtering
 if call_history:
     df = pd.DataFrame(call_history)
 
     # Apply filters
-    if selected_disposition != "All":
-        df = df[df['disposition'] == selected_disposition]
+    if status_filter != "All" and "disposition" in df.columns:
+        df = df[df["disposition"] == status_filter]
 
-    if selected_campaign != "All":
-        campaign_id = next((c['id'] for c in campaigns if c['name'] == selected_campaign), None)
-        if campaign_id:
-            df = df[df['campaign_id'] == campaign_id]
+    if search_phone and "phone" in df.columns:
+        df = df[df["phone"].str.contains(search_phone, case=False, na=False)]
 
-    # Date filtering
-    if 'created_at' in df.columns:
-        df['created_at'] = pd.to_datetime(df['created_at'])
-        df = df[
-            (df['created_at'].dt.date >= date_start) &
-            (df['created_at'].dt.date <= date_end)
-        ]
+    # Date filter
+    if "created_at" in df.columns:
+        df["created_at"] = pd.to_datetime(df["created_at"])
+        now = datetime.now()
+        if date_range == "Today":
+            df = df[df["created_at"].dt.date == now.date()]
+        elif date_range == "Last 7 Days":
+            df = df[df["created_at"] >= now - timedelta(days=7)]
+        elif date_range == "Last 30 Days":
+            df = df[df["created_at"] >= now - timedelta(days=30)]
 
-    # Search filter
-    if search_query:
-        df = df[df['phone'].str.contains(search_query, case=False, na=False)]
+    total_records = len(df)
+    total_pages = max(1, (total_records + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
 
-    # Display statistics
-    st.markdown("### Statistics")
-    stat_col1, stat_col2, stat_col3, stat_col4 = st.columns(4)
+    # Ensure current page is valid
+    if st.session_state.call_history_page >= total_pages:
+        st.session_state.call_history_page = 0
+
+    # Stats row
+    st.markdown("### Overview")
+    stat_col1, stat_col2, stat_col3, stat_col4, stat_col5 = st.columns(5)
 
     with stat_col1:
-        st.metric("Total Calls", len(df))
+        st.metric("Total Calls", total_records)
 
     with stat_col2:
-        answered = len(df[df['disposition'] == 'answered']) if 'disposition' in df.columns else 0
-        st.metric("Answered", answered)
+        completed = (
+            len(df[df["disposition"] == "completed"])
+            if "disposition" in df.columns
+            else 0
+        )
+        st.metric("Completed", completed)
 
     with stat_col3:
-        avg_duration = df['duration'].mean() if 'duration' in df.columns and len(df) > 0 else 0
+        avg_duration = (
+            df["duration"].mean() if "duration" in df.columns and len(df) > 0 else 0
+        )
         st.metric("Avg Duration", f"{int(avg_duration)}s")
 
     with stat_col4:
-        with_recordings = len(df[df['recording_path'].notna()]) if 'recording_path' in df.columns else 0
-        st.metric("With Recordings", with_recordings)
+        # Count calls with positive sentiment
+        positive = (
+            len(df[df.get("sentiment_label") == "positive"])
+            if "sentiment_label" in df.columns
+            else 0
+        )
+        st.metric("Positive", positive)
 
-    # Export button
-    st.markdown("### Export")
-    col_export1, col_export2 = st.columns([1, 5])
+    with stat_col5:
+        # Count likely conversions
+        likely = (
+            len(df[df.get("conversion_label") == "likely"])
+            if "conversion_label" in df.columns
+            else 0
+        )
+        st.metric("Likely Convert", likely)
 
-    with col_export1:
-        if st.button("Export to CSV", use_container_width=True):
-            # Create CSV
-            csv_buffer = io.StringIO()
-            export_df = df.copy()
+    st.markdown("---")
 
-            # Format columns for export
-            if 'created_at' in export_df.columns:
-                export_df['created_at'] = export_df['created_at'].dt.strftime('%Y-%m-%d %H:%M:%S')
+    # Pagination controls
+    pag_col1, pag_col2, pag_col3 = st.columns([1, 3, 1])
 
-            # Add campaign and agent names
-            if 'campaign_id' in export_df.columns:
-                export_df['campaign_name'] = export_df['campaign_id'].map(campaign_dict)
-            if 'bot_id' in export_df.columns:
-                export_df['agent_name'] = export_df['bot_id'].map(agent_dict)
+    with pag_col1:
+        if st.button("← Previous", disabled=st.session_state.call_history_page == 0):
+            st.session_state.call_history_page -= 1
+            st.rerun()
 
-            export_df.to_csv(csv_buffer, index=False)
-
-            st.download_button(
-                label="Download CSV",
-                data=csv_buffer.getvalue(),
-                file_name=f"call_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
-
-    # Call history table
-    st.markdown("### Call Records")
-
-    if len(df) > 0:
-        # Prepare display DataFrame
-        display_df = df.copy()
-
-        # Format created_at
-        if 'created_at' in display_df.columns:
-            display_df['Date'] = display_df['created_at'].dt.strftime('%Y-%m-%d %H:%M:%S')
-        else:
-            display_df['Date'] = 'N/A'
-
-        # Add campaign name
-        if 'campaign_id' in display_df.columns:
-            display_df['Campaign'] = display_df['campaign_id'].map(campaign_dict).fillna('N/A')
-        else:
-            display_df['Campaign'] = 'N/A'
-
-        # Add agent name
-        if 'bot_id' in display_df.columns:
-            display_df['Agent'] = display_df['bot_id'].map(agent_dict).fillna('N/A')
-        else:
-            display_df['Agent'] = 'N/A'
-
-        # Format duration
-        if 'duration' in display_df.columns:
-            display_df['Duration'] = display_df['duration'].apply(lambda x: f"{int(x)}s" if pd.notna(x) else '0s')
-        else:
-            display_df['Duration'] = '0s'
-
-        # Select columns to display
-        display_columns = ['Date', 'phone', 'Duration', 'disposition', 'Agent', 'Campaign']
-        display_df_filtered = display_df[display_columns].copy()
-        display_df_filtered.columns = ['Date', 'Phone', 'Duration', 'Disposition', 'Agent', 'Campaign']
-
-        # Display the table
-        st.dataframe(
-            display_df_filtered,
-            use_container_width=True,
-            hide_index=True,
-            height=400
+    with pag_col2:
+        st.markdown(
+            f"<p style='text-align:center'>Page {st.session_state.call_history_page + 1} of {total_pages} ({total_records} records)</p>",
+            unsafe_allow_html=True,
         )
 
-        # Row selection for transcript/recording
-        st.markdown("### View Details")
+    with pag_col3:
+        if st.button(
+            "Next →", disabled=st.session_state.call_history_page >= total_pages - 1
+        ):
+            st.session_state.call_history_page += 1
+            st.rerun()
 
-        # Create selection dropdown with phone numbers and dates
-        call_options = []
-        for idx, row in df.iterrows():
-            date_str = row['created_at'].strftime('%Y-%m-%d %H:%M:%S') if 'created_at' in row and pd.notna(row['created_at']) else 'N/A'
-            phone = row['phone'] if 'phone' in row else 'N/A'
-            call_options.append(f"{date_str} - {phone}")
+    # Get current page data
+    start_idx = st.session_state.call_history_page * ITEMS_PER_PAGE
+    end_idx = start_idx + ITEMS_PER_PAGE
+    page_df = df.iloc[start_idx:end_idx]
 
-        if call_options:
-            selected_call = st.selectbox(
-                "Select a call to view details",
-                ["-- Select a call --"] + call_options,
-                help="Choose a call to view transcript and recording"
-            )
+    # Display call records
+    st.markdown("### Call Records")
 
-            if selected_call != "-- Select a call --":
-                # Get the selected index
-                selected_idx = call_options.index(selected_call)
-                selected_row = df.iloc[selected_idx]
+    for idx, row in page_df.iterrows():
+        call_id = row.get("id", "N/A")
+        phone = row.get("phone", "Unknown")
+        duration = row.get("duration", 0)
+        disposition = row.get("disposition", "unknown")
+        created_at = row.get("created_at")
 
-                # Display call details
-                st.markdown("#### Call Information")
+        # Format date
+        if pd.notna(created_at):
+            date_str = created_at.strftime("%Y-%m-%d %H:%M")
+        else:
+            date_str = "N/A"
 
-                detail_col1, detail_col2, detail_col3 = st.columns(3)
+        # Status color
+        status_colors = {
+            "completed": "#22c55e",
+            "answered": "#22c55e",
+            "busy": "#f59e0b",
+            "no-answer": "#ef4444",
+            "failed": "#ef4444",
+            "voicemail": "#8b5cf6",
+        }
+        status_color = status_colors.get(disposition, "#6b7280")
 
-                with detail_col1:
-                    st.write(f"**Phone:** {selected_row['phone']}")
-                    st.write(f"**Duration:** {selected_row['duration']}s")
+        # Sentiment indicator
+        sentiment = row.get("sentiment_label", "")
+        sentiment_emoji = (
+            "🟢"
+            if sentiment == "positive"
+            else "🔴"
+            if sentiment == "negative"
+            else "🟡"
+            if sentiment == "neutral"
+            else "⚪"
+        )
 
-                with detail_col2:
-                    st.write(f"**Disposition:** {selected_row['disposition']}")
-                    campaign_name = campaign_dict.get(selected_row['campaign_id'], 'N/A')
-                    st.write(f"**Campaign:** {campaign_name}")
+        # Conversion indicator
+        conversion = row.get("conversion_label", "")
+        conv_emoji = (
+            "🔥" if conversion == "likely" else "⚡" if conversion == "possible" else ""
+        )
 
-                with detail_col3:
-                    agent_name = agent_dict.get(selected_row['bot_id'], 'N/A')
-                    st.write(f"**Agent:** {agent_name}")
-                    date_str = selected_row['created_at'].strftime('%Y-%m-%d %H:%M:%S') if pd.notna(selected_row['created_at']) else 'N/A'
-                    st.write(f"**Date:** {date_str}")
+        # Agent name
+        agent_name = agent_dict.get(row.get("bot_id"), "N/A")
 
-                # Recording playback
-                if pd.notna(selected_row.get('recording_path')):
-                    st.markdown("#### Recording")
-                    recording_path = selected_row['recording_path']
+        # Campaign name
+        campaign_name = campaign_dict.get(row.get("campaign_id"), "N/A")
 
-                    # Check if file exists
-                    from pathlib import Path
-                    if Path(recording_path).exists():
-                        with open(recording_path, 'rb') as audio_file:
-                            audio_bytes = audio_file.read()
-                            st.audio(audio_bytes, format='audio/wav')
-                    else:
-                        st.warning(f"Recording file not found: {recording_path}")
-                else:
-                    st.info("No recording available for this call")
+        with st.expander(
+            f"📞 {phone} | {date_str} | {duration}s | {disposition.upper()} {sentiment_emoji}{conv_emoji}"
+        ):
+            detail_col1, detail_col2, detail_col3 = st.columns(3)
 
-                # Transcript
-                if pd.notna(selected_row.get('transcript')):
-                    st.markdown("#### Transcript")
-                    transcript = selected_row['transcript']
+            with detail_col1:
+                st.markdown(f"**Call ID:** `{call_id}`")
+                st.markdown(f"**Phone:** {phone}")
+                st.markdown(f"**Duration:** {duration} seconds")
 
-                    # Display in a text area for easy copying
-                    st.text_area(
-                        "Full Transcript",
-                        transcript,
-                        height=300,
-                        disabled=True
+            with detail_col2:
+                st.markdown(
+                    f"**Status:** <span style='color:{status_color}'>{disposition}</span>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(f"**Agent:** {agent_name}")
+                st.markdown(f"**Campaign:** {campaign_name}")
+
+            with detail_col3:
+                st.markdown(f"**Date:** {date_str}")
+                if sentiment:
+                    sent_color = (
+                        "#22c55e"
+                        if sentiment == "positive"
+                        else "#ef4444"
+                        if sentiment == "negative"
+                        else "#eab308"
                     )
+                    st.markdown(
+                        f"**Sentiment:** <span style='color:{sent_color}'>{sentiment.upper()}</span>",
+                        unsafe_allow_html=True,
+                    )
+                if conversion:
+                    conv_color = (
+                        "#22c55e"
+                        if conversion == "likely"
+                        else "#eab308"
+                        if conversion == "possible"
+                        else "#6b7280"
+                    )
+                    st.markdown(
+                        f"**Conversion:** <span style='color:{conv_color}'>{conversion.upper()}</span>",
+                        unsafe_allow_html=True,
+                    )
+
+            # Transcript section
+            transcript = row.get("transcript")
+            if transcript and pd.notna(transcript):
+                st.markdown("---")
+                st.markdown("**Transcript:**")
+                st.text_area(
+                    "",
+                    transcript,
+                    height=150,
+                    disabled=True,
+                    key=f"transcript_{call_id}",
+                )
+
+                # AI Analytics button
+                if not sentiment and ANALYTICS_AVAILABLE:  # No analytics yet
+                    if st.button("🤖 Analyze with AI", key=f"analyze_{call_id}"):
+                        with st.spinner("Analyzing..."):
+                            try:
+                                analytics = analyze_call_sync(transcript, duration)
+
+                                # Display results
+                                res_col1, res_col2 = st.columns(2)
+                                with res_col1:
+                                    sent_color = (
+                                        "#22c55e"
+                                        if analytics.sentiment_label == "positive"
+                                        else "#ef4444"
+                                        if analytics.sentiment_label == "negative"
+                                        else "#eab308"
+                                    )
+                                    st.markdown(
+                                        f"**Sentiment:** <span style='color:{sent_color}'>{analytics.sentiment_label.upper()}</span> ({analytics.sentiment_score:.2f})",
+                                        unsafe_allow_html=True,
+                                    )
+                                with res_col2:
+                                    conv_color = (
+                                        "#22c55e"
+                                        if analytics.conversion_label == "likely"
+                                        else "#eab308"
+                                        if analytics.conversion_label == "possible"
+                                        else "#6b7280"
+                                    )
+                                    st.markdown(
+                                        f"**Conversion:** <span style='color:{conv_color}'>{analytics.conversion_label.upper()}</span> ({analytics.conversion_score:.0%})",
+                                        unsafe_allow_html=True,
+                                    )
+
+                                if analytics.buying_signals:
+                                    st.markdown(
+                                        f"**Buying Signals:** {', '.join(analytics.buying_signals)}"
+                                    )
+                                if analytics.objections:
+                                    st.markdown(
+                                        f"**Objections:** {', '.join(analytics.objections)}"
+                                    )
+
+                                st.info(f"**Summary:** {analytics.summary}")
+
+                                # Save to database
+                                with db.get_connection() as conn:
+                                    cursor = conn.cursor()
+                                    cursor.execute(
+                                        """
+                                        UPDATE call_history 
+                                        SET sentiment_score = ?, sentiment_label = ?, 
+                                            conversion_score = ?, conversion_label = ?,
+                                            call_summary = ?
+                                        WHERE id = ?
+                                    """,
+                                        (
+                                            analytics.sentiment_score,
+                                            analytics.sentiment_label,
+                                            analytics.conversion_score,
+                                            analytics.conversion_label,
+                                            analytics.summary,
+                                            call_id,
+                                        ),
+                                    )
+                                st.success("Analytics saved!")
+                            except Exception as e:
+                                st.error(f"Analysis failed: {e}")
                 else:
-                    st.info("No transcript available for this call")
-    else:
-        st.info("No calls found matching the selected filters.")
+                    # Show existing analytics
+                    summary = row.get("call_summary")
+                    if summary and pd.notna(summary):
+                        st.info(f"**AI Summary:** {summary}")
+
+            # Recording playback
+            recording_path = row.get("recording_path")
+            if recording_path and pd.notna(recording_path):
+                from pathlib import Path
+
+                if Path(recording_path).exists():
+                    st.markdown("---")
+                    st.markdown("**Recording:**")
+                    with open(recording_path, "rb") as f:
+                        st.audio(f.read(), format="audio/wav")
+
+    # Export section
+    st.markdown("---")
+    st.markdown("### Export")
+
+    if st.button("📥 Export to CSV"):
+        export_df = df.copy()
+        if "created_at" in export_df.columns:
+            export_df["created_at"] = export_df["created_at"].dt.strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        if "campaign_id" in export_df.columns:
+            export_df["campaign_name"] = export_df["campaign_id"].map(campaign_dict)
+        if "bot_id" in export_df.columns:
+            export_df["agent_name"] = export_df["bot_id"].map(agent_dict)
+
+        csv = export_df.to_csv(index=False)
+        st.download_button(
+            "Download CSV",
+            csv,
+            f"call_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            "text/csv",
+        )
 
 else:
-    st.info("No call history records found. Make some calls to see them here!")
+    st.info("No call history records found. Start making calls to see them here!")
 
 # Footer
 st.markdown("---")
-st.caption("ringai - Call History Management")
+st.caption("Sonus AI - Call History with AI Analytics")

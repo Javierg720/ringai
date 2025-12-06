@@ -51,14 +51,14 @@ WORKER_ID = os.getenv("WORKER_ID", f"worker-{os.getpid()}")
 
 # Build info
 build_info = Info(
-    "ringai_build",
+    "Sonus AI_build",
     "RingAI build information",
     registry=registry if not MULTIPROCESS_MODE else None,
 )
 
 # Active calls gauge (most important metric)
 active_calls = Gauge(
-    "ringai_active_calls",
+    "Sonus AI_active_calls",
     "Number of currently active calls",
     ["worker_id"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -66,7 +66,7 @@ active_calls = Gauge(
 
 # Total calls counter
 calls_total = Counter(
-    "ringai_calls_total",
+    "Sonus AI_calls_total",
     "Total number of calls processed",
     ["worker_id", "disposition"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -74,7 +74,7 @@ calls_total = Counter(
 
 # Call duration histogram (buckets for voice calls: 5s to 30min)
 call_duration_seconds = Histogram(
-    "ringai_call_duration_seconds",
+    "Sonus AI_call_duration_seconds",
     "Call duration in seconds",
     ["worker_id", "disposition"],
     buckets=[5, 10, 30, 60, 120, 300, 600, 1200, 1800],
@@ -83,7 +83,7 @@ call_duration_seconds = Histogram(
 
 # API request latency
 api_request_duration = Histogram(
-    "ringai_api_request_duration_seconds",
+    "Sonus AI_api_request_duration_seconds",
     "API request duration in seconds",
     ["method", "endpoint", "status"],
     buckets=[0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5],
@@ -92,7 +92,7 @@ api_request_duration = Histogram(
 
 # WebSocket connection gauge
 websocket_connections = Gauge(
-    "ringai_websocket_connections",
+    "Sonus AI_websocket_connections",
     "Number of active WebSocket connections",
     ["worker_id"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -100,7 +100,7 @@ websocket_connections = Gauge(
 
 # TTS latency histogram
 tts_latency_seconds = Histogram(
-    "ringai_tts_latency_seconds",
+    "Sonus AI_tts_latency_seconds",
     "TTS synthesis latency in seconds",
     ["worker_id", "voice"],
     buckets=[0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0],
@@ -109,7 +109,7 @@ tts_latency_seconds = Histogram(
 
 # STT latency histogram
 stt_latency_seconds = Histogram(
-    "ringai_stt_latency_seconds",
+    "Sonus AI_stt_latency_seconds",
     "STT transcription latency in seconds",
     ["worker_id"],
     buckets=[0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0],
@@ -118,7 +118,7 @@ stt_latency_seconds = Histogram(
 
 # LLM latency histogram
 llm_latency_seconds = Histogram(
-    "ringai_llm_latency_seconds",
+    "Sonus AI_llm_latency_seconds",
     "LLM response latency in seconds",
     ["worker_id", "model"],
     buckets=[0.1, 0.2, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0],
@@ -127,7 +127,7 @@ llm_latency_seconds = Histogram(
 
 # Error counter
 errors_total = Counter(
-    "ringai_errors_total",
+    "Sonus AI_errors_total",
     "Total number of errors",
     ["worker_id", "error_type", "component"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -135,7 +135,7 @@ errors_total = Counter(
 
 # Memory usage gauge (in MB)
 memory_usage_mb = Gauge(
-    "ringai_memory_usage_mb",
+    "Sonus AI_memory_usage_mb",
     "Process memory usage in megabytes",
     ["worker_id"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -143,7 +143,7 @@ memory_usage_mb = Gauge(
 
 # Database query latency
 db_query_duration = Histogram(
-    "ringai_db_query_duration_seconds",
+    "Sonus AI_db_query_duration_seconds",
     "Database query duration in seconds",
     ["operation", "table"],
     buckets=[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5],
@@ -152,7 +152,7 @@ db_query_duration = Histogram(
 
 # SignalWire webhook counter
 webhook_requests_total = Counter(
-    "ringai_webhook_requests_total",
+    "Sonus AI_webhook_requests_total",
     "Total webhook requests received",
     ["worker_id", "endpoint", "status"],
     registry=registry if not MULTIPROCESS_MODE else None,
@@ -160,7 +160,7 @@ webhook_requests_total = Counter(
 
 # Campaign metrics
 campaign_calls_active = Gauge(
-    "ringai_campaign_calls_active",
+    "Sonus AI_campaign_calls_active",
     "Active calls per campaign",
     ["campaign_id", "campaign_name"],
     registry=registry if not MULTIPROCESS_MODE else None,

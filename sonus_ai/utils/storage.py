@@ -244,12 +244,47 @@ class DatabaseManager:
                     disposition TEXT,
                     recording_path TEXT,
                     transcript TEXT,
+                    sentiment_score REAL,
+                    sentiment_label TEXT,
+                    conversion_score REAL,
+                    conversion_label TEXT,
+                    call_summary TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (lead_id) REFERENCES leads(id),
                     FOREIGN KEY (campaign_id) REFERENCES campaigns(id),
                     FOREIGN KEY (bot_id) REFERENCES agents(id)
                 )
             """)
+
+            # Add analytics columns if they don't exist (migration)
+            try:
+                cursor.execute(
+                    "ALTER TABLE call_history ADD COLUMN sentiment_score REAL"
+                )
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE call_history ADD COLUMN sentiment_label TEXT"
+                )
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE call_history ADD COLUMN conversion_score REAL"
+                )
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE call_history ADD COLUMN conversion_label TEXT"
+                )
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute("ALTER TABLE call_history ADD COLUMN call_summary TEXT")
+            except sqlite3.OperationalError:
+                pass
 
             # Agents table
             cursor.execute("""

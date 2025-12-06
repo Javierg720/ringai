@@ -1,5 +1,5 @@
 """
-ringai - Campaigns Management Page
+Sonus AI - Campaigns Management Page
 Manage dialing campaigns with bot assignment, lead selection, and real-time statistics.
 Features iOS 18.2 styling with translucent cards and blur effects.
 """
@@ -410,7 +410,7 @@ def render_create_campaign_form():
         # Caller ID
         caller_id = st.text_input(
             "Caller ID",
-            placeholder="e.g., ringai <+1234567890>",
+            placeholder="e.g., Sonus AI <+1234567890>",
             help="Caller ID displayed to recipients",
         )
 

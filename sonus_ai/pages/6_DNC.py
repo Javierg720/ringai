@@ -1,5 +1,5 @@
 """
-DNC (Do Not Call) List Management - ringai
+DNC (Do Not Call) List Management - Sonus AI
 Manage Do Not Call list with import/export and manual entry.
 """
 
@@ -274,4 +274,4 @@ with tab3:
 
 # Footer
 st.markdown("---")
-st.caption("ringai - DNC List Management")
+st.caption("Sonus AI - DNC List Management")

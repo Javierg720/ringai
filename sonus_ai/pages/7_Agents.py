@@ -1,5 +1,5 @@
 """
-AI Agents Management - ringai
+AI Agents Management - Sonus AI
 Create, edit, and test AI voice agents with customizable prompts and voice settings.
 """
 
@@ -28,7 +28,7 @@ from utils.prompts import get_variable_buttons, AVAILABLE_VARIABLES
 from utils.config import get_config
 
 # API URL - use environment variable or default
-API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.Sonus AI.us")
 
 
 # Test voice phrase - Jordan Belfort style pitch
@@ -195,9 +195,17 @@ st.markdown('<h1 style="color: #007AFF;">AI Agents</h1>', unsafe_allow_html=True
 # Initialize database
 db = get_db()
 
-# Session state for editing
-if "editing_agent_id" not in st.session_state:
+# Track if Edit button was just clicked (to allow the rerun to show the dialog)
+if "edit_button_clicked" not in st.session_state:
+    st.session_state.edit_button_clicked = False
+
+# Reset editing_agent_id on page load UNLESS Edit button was just clicked
+if not st.session_state.edit_button_clicked:
     st.session_state.editing_agent_id = None
+else:
+    # Reset the flag after allowing the dialog to show
+    st.session_state.edit_button_clicked = False
+
 if "show_create_form" not in st.session_state:
     st.session_state.show_create_form = False
 if "agent_prompt_draft" not in st.session_state:
@@ -384,6 +392,7 @@ with tab1:
                     )
                     if selected_agent:
                         st.session_state.editing_agent_id = selected_agent["id"]
+                        st.session_state.edit_button_clicked = True
                         st.rerun()
                 else:
                     st.warning("Please select an agent to edit")
@@ -1047,4 +1056,4 @@ with tab3:
 
 # Footer
 st.markdown("---")
-st.caption("ringai - AI Agent Management")
+st.caption("Sonus AI - AI Agent Management")

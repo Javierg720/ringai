@@ -1,5 +1,5 @@
 """
-ringai - Live Calls Monitoring
+Sonus AI - Live Calls Monitoring
 Real-time call monitoring via WebSocket events and SignalWire Cloud.
 
 This page uses WebSocket events for instant updates instead of polling,
@@ -584,7 +584,7 @@ st.markdown("---")
 refresh_col1, refresh_col2, refresh_col3 = st.columns([2, 1, 1])
 
 with refresh_col1:
-    st.caption("ringai - Live Call Monitoring | Real-time WebSocket Events")
+    st.caption("Sonus AI - Live Call Monitoring | Real-time WebSocket Events")
 
 with refresh_col2:
     auto_refresh = st.checkbox(

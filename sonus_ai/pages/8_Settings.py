@@ -1,5 +1,5 @@
 """
-Settings Page - ringai
+Settings Page - Sonus AI
 System controls and status monitoring.
 """
 
@@ -12,7 +12,7 @@ from utils.storage import get_db
 from utils.styling import apply_ios_styling, render_sidebar
 
 # API URL - use environment variable or default
-API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.Sonus AI.us")
 
 # Apply iOS 18.2 dark mode styling
 apply_ios_styling()
@@ -273,9 +273,9 @@ st.markdown("---")
 
 # Version info
 st.markdown("#### About")
-st.caption("ringai v2.0.0 - SignalWire Edition")
+st.caption("Sonus AI v2.0.0 - SignalWire Edition")
 st.caption("AI-Powered Voice Automation Platform")
 
 # Footer
 st.markdown("---")
-st.caption("ringai - System Settings")
+st.caption("Sonus AI - System Settings")

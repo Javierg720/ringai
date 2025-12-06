@@ -1,5 +1,5 @@
 """
-ringai - Streamlit Entry Point
+Sonus AI - Streamlit Entry Point
 Main dashboard with live metrics, system status, and WebPhone bar.
 
 Run with: streamlit run main.py
@@ -40,7 +40,7 @@ render_sidebar("Home")
 
 def get_api_health() -> Dict[str, Any]:
     """
-    Fetch health data from the ringai API server.
+    Fetch health data from the Sonus AI API server.
     Returns active call count and SignalWire connection status.
     """
     try:
@@ -302,7 +302,7 @@ def main():
 
     # Page header
     st.markdown(
-        '<h1 style="margin-bottom: 2rem;">ringai Dashboard</h1>',
+        '<h1 style="margin-bottom: 2rem;">Sonus AI Dashboard</h1>',
         unsafe_allow_html=True,
     )
 

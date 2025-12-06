@@ -1,5 +1,5 @@
 """
-ringai - Leads Management Page
+Sonus AI - Leads Management Page
 Comprehensive lead management with CSV import, manual entry, and call actions.
 """
 
@@ -1084,7 +1084,7 @@ st.markdown("---")
 st.markdown(
     """
     <div style='text-align: center; color: rgba(255, 255, 255, 0.8); font-size: 0.875rem;'>
-        ringai Lead Management • Built with Streamlit
+        Sonus AI Lead Management • Built with Streamlit
     </div>
     """,
     unsafe_allow_html=True,
