@@ -1,7 +1,7 @@
 """
-SMS utility using SMSmobileAPI.com
+SMS utility using TopMessage API
 
-API Documentation: https://smsmobileapi.com/
+API Documentation: https://topmessage.com/
 """
 
 import logging
@@ -11,67 +11,62 @@ import os
 
 log = logging.getLogger(__name__)
 
-# API Key - can be set via environment variable or directly
-SMS_API_KEY = os.getenv(
-    "SMSMOBILEAPI_KEY", "c6382521620e1f98d78d48217487b616670d392493c1075d"
-)
+# TopMessage API Key
+TOPMESSAGE_API_KEY = os.getenv("TOPMESSAGE_API_KEY", "7c2577a8aabfcbea15528649a14e45fb")
 
-SMS_API_BASE = "https://api.smsmobileapi.com"
+TOPMESSAGE_API_BASE = "https://api.topmessage.com/v1"
 
 
 async def send_sms(
     to: str,
     message: str,
     api_key: Optional[str] = None,
-    send_whatsapp: bool = False,
+    sender: str = "MFE",
 ) -> dict:
     """
-    Send an SMS using SMSmobileAPI.
+    Send an SMS using TopMessage API.
 
     Args:
-        to: Recipient phone number (E.164 format recommended, e.g., +1234567890)
-        message: Message to send (no 160 char limit)
+        to: Recipient phone number (international format, e.g., 13057768712)
+        message: Message to send
         api_key: Optional API key override
-        send_whatsapp: If True, also send via WhatsApp
+        sender: Sender name (up to 11 characters)
 
     Returns:
         dict with response from API
     """
-    key = api_key or SMS_API_KEY
+    key = api_key or TOPMESSAGE_API_KEY
 
     if not key:
-        log.error("No SMS API key configured")
+        log.error("No TopMessage API key configured")
         return {"success": False, "error": "No API key configured"}
 
-    # Clean phone number
-    to_clean = (
-        to.strip().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-    )
-    if not to_clean.startswith("+"):
-        # Assume US number
-        if to_clean.startswith("1") and len(to_clean) == 11:
-            to_clean = "+" + to_clean
-        else:
-            to_clean = "+1" + to_clean
+    # Clean phone number - remove all non-digits, then ensure it starts with country code
+    to_clean = "".join(c for c in to if c.isdigit())
 
-    params = {
-        "apikey": key,
-        "recipients": to_clean,
-        "message": message,
-    }
+    # If it's a 10-digit US number, add country code
+    if len(to_clean) == 10:
+        to_clean = "1" + to_clean
+    # If it starts with +, remove it (we already stripped non-digits)
 
-    if send_whatsapp:
-        params["sendwa"] = "1"
+    headers = {"X-TopMessage-Key": key, "Content-Type": "application/json"}
+
+    payload = {"data": {"from": sender, "to": [to_clean], "text": message}}
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(f"{SMS_API_BASE}/sendsms/", params=params)
+            response = await client.post(
+                f"{TOPMESSAGE_API_BASE}/messages", headers=headers, json=payload
+            )
 
-            if response.status_code == 200:
-                log.info(f"SMS sent successfully to {to_clean}")
-                return {"success": True, "response": response.text}
+            if response.status_code == 200 or response.status_code == 201:
+                result = response.json()
+                log.info(f"SMS sent successfully to {to_clean}: {result}")
+                return {"success": True, "response": result}
             else:
-                log.error(f"SMS API error: {response.status_code} - {response.text}")
+                log.error(
+                    f"TopMessage API error: {response.status_code} - {response.text}"
+                )
                 return {
                     "success": False,
                     "error": response.text,
@@ -98,39 +93,37 @@ async def send_application_link(to: str, lead_name: str = "there") -> dict:
     return await send_sms(to, message)
 
 
-async def get_received_sms(
-    api_key: Optional[str] = None, only_unread: bool = True
-) -> dict:
+async def get_message_status(message_id: str, api_key: Optional[str] = None) -> dict:
     """
-    Get received SMS messages.
+    Get status of a sent message.
 
     Args:
+        message_id: Message ID from send response
         api_key: Optional API key override
-        only_unread: If True, only return unread messages
 
     Returns:
-        dict with SMS messages
+        dict with message status
     """
-    key = api_key or SMS_API_KEY
+    key = api_key or TOPMESSAGE_API_KEY
 
     if not key:
         return {"success": False, "error": "No API key configured"}
 
-    params = {"apikey": key}
-    if only_unread:
-        params["onlyunread"] = "yes"
+    headers = {"X-TopMessage-Key": key, "Content-Type": "application/json"}
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(f"{SMS_API_BASE}/getsms/", params=params)
+            response = await client.get(
+                f"{TOPMESSAGE_API_BASE}/messages/{message_id}", headers=headers
+            )
 
             if response.status_code == 200:
-                return {"success": True, "messages": response.json()}
+                return {"success": True, "data": response.json()}
             else:
                 return {"success": False, "error": response.text}
 
     except Exception as e:
-        log.error(f"SMS receive error: {e}")
+        log.error(f"Get message status error: {e}")
         return {"success": False, "error": str(e)}
 
 
