@@ -30,6 +30,7 @@ class Config(BaseSettings):
     # API Keys
     GROQ_API_KEY: str = ""
     DEEPGRAM_API_KEY: str = ""
+    SMSMOBILEAPI_KEY: str = ""  # SMSmobileAPI.com API key for sending SMS
 
     # API Security
     API_SECRET_KEY: str = ""  # Set for production API key authentication

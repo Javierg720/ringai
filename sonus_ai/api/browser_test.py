@@ -502,6 +502,13 @@ async def browser_test_endpoint(websocket: WebSocket, agent_id: int):
         # Main message loop
         while session.is_active:
             try:
+                # Check WebSocket state before receiving
+                if websocket.client_state != WebSocketState.CONNECTED:
+                    logger.info(
+                        f"Browser test {session_id} - WebSocket disconnected, exiting loop"
+                    )
+                    break
+
                 data = await websocket.receive_text()
                 logger.info(f"Browser test {session_id} received: {data[:200]}")
                 message = json.loads(data)
@@ -555,8 +562,15 @@ async def browser_test_endpoint(websocket: WebSocket, agent_id: int):
             except json.JSONDecodeError:
                 await session.send_error("Invalid JSON message")
             except Exception as e:
-                logger.error(f"Error in browser test message loop: {e}")
-                await session.send_error(str(e))
+                error_msg = str(e)
+                logger.error(f"Error in browser test message loop: {error_msg}")
+                # Break on connection errors to avoid spam
+                if "WebSocket" in error_msg or "not connected" in error_msg.lower():
+                    logger.info(
+                        f"Browser test {session_id} - Breaking due to WebSocket error"
+                    )
+                    break
+                await session.send_error(error_msg)
 
     except Exception as e:
         logger.error(f"Browser test session error: {e}")
@@ -1100,8 +1114,6 @@ def get_voice_call_html(
             
             <button class="save-btn" id="saveBtn">Save Settings</button>
             <div class="save-status" id="saveStatus">Settings saved!</div>
-            
-            <button class="save-btn" id="rebootBtn" style="margin-top: 15px; background: linear-gradient(135deg, #ff3b30 0%, #d70015 100%); box-shadow: 0 4px 15px rgba(255, 59, 48, 0.3);">Reboot Server</button>
         </div>
     </div>
     
@@ -1564,38 +1576,6 @@ def get_voice_call_html(
             saveBtn.textContent = 'Save Settings';
             
             setTimeout(() => {{ saveStatus.classList.remove('show'); }}, 3000);
-        }};
-        
-        // Reboot server button
-        const rebootBtn = document.getElementById('rebootBtn');
-        rebootBtn.onclick = async () => {{
-            if (!confirm('Reboot the server? The page will reload in a few seconds.')) return;
-            
-            rebootBtn.disabled = true;
-            rebootBtn.textContent = 'Rebooting...';
-            saveStatus.textContent = 'Server rebooting...';
-            saveStatus.style.color = '#ff9500';
-            saveStatus.classList.add('show');
-            
-            try {{
-                await fetch('/media/reboot-server', {{ method: 'POST' }});
-            }} catch (e) {{
-                // Expected - server will die
-            }}
-            
-            // Wait for server to restart, then reload
-            setTimeout(() => {{
-                saveStatus.textContent = 'Reconnecting...';
-                const checkServer = setInterval(async () => {{
-                    try {{
-                        const resp = await fetch('/media/agent-settings/' + AGENT_ID);
-                        if (resp.ok) {{
-                            clearInterval(checkServer);
-                            window.location.reload();
-                        }}
-                    }} catch (e) {{}}
-                }}, 1000);
-            }}, 2000);
         }};
         
         connect();
