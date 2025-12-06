@@ -361,11 +361,11 @@ class DeepgramSTTProvider:
     AUDIO_BUFFER_MAX_SIZE = 50  # Max audio chunks to buffer during reconnect
 
     def __init__(
-        self, api_key: str, language: str = "en-US", endpointing_ms: int = 600
+        self, api_key: str, language: str = "en-US", endpointing_ms: int = 300
     ):
         self.api_key = api_key
         self.language = language
-        self.endpointing_ms = endpointing_ms
+        self.endpointing_ms = endpointing_ms  # Reduced from 600 for faster response
         self.connection = None
         self._on_transcript: Optional[Callable[[str, bool], None]] = None
         self._on_speech_start: Optional[Callable[[], None]] = None
@@ -583,7 +583,10 @@ class DeepgramSTTProvider:
             if not transcript:
                 return
 
-            is_final = result.is_final and result.speech_final
+            # Use is_final OR speech_final - either indicates end of utterance
+            # speech_final = true when silence detected after speech
+            # is_final = true for final transcript of an utterance
+            is_final = result.is_final or getattr(result, "speech_final", False)
 
             if self._on_transcript:
                 self._on_transcript(transcript, is_final)
