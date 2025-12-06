@@ -373,4 +373,29 @@ USER CONTEXT & PERMISSIONS
 ================================================================================
 
 ================================================================================
+AWS DEPLOYMENT - SONUS AI
+================================================================================
+
+**Production URL:** dialer.ringai.us
+
+**AWS EC2 Instance:**
+- IP: 3.139.66.238
+- SSH Key: /home/ubuntu/Downloads/mydata~1764491641538/keypair.pem
+- Username: ubuntu
+- Project Path: /home/ubuntu/ringai
+
+**GitHub Repo:**
+- URL: https://github.com/Javierg720/ringai.git
+- Has embedded credentials in remote URL
+
+**Deploy Command:**
+```bash
+ssh -i "/home/ubuntu/Downloads/mydata~1764491641538/keypair.pem" ubuntu@3.139.66.238 "cd /home/ubuntu/ringai && git pull origin master"
+```
+
+**Other SSH Keys Available:**
+- /home/ubuntu/Downloads/mydata~1764491641538/ssh-key-2025-12-04.key
+- /home/ubuntu/Downloads/mydata~1764491641538/ssh-key-2025-12-04.key.pub
+
+================================================================================
 
