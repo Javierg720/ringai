@@ -301,17 +301,20 @@ class MediaStreamHandler:
         import re
 
         # Pattern to match GREETING section with quoted text
+        # Search for GREETING: at the start of a line (or near end of prompt)
         patterns = [
-            # GREETING: "text" or GREETING (anything): "text"
-            r'GREETING[^:]*:\s*["\']([^"\']+)["\']',
-            # GREETING:\n"text" (multiline)
-            r'GREETING[^:]*:\s*\n\s*["\']([^"\']+)["\']',
+            # GREETING: "text" at start of line
+            r'^GREETING:\s*["\']([^"\']+)["\']',
+            # GREETING: "text" anywhere
+            r'GREETING:\s*["\']([^"\']+)["\']',
         ]
 
         for pattern in patterns:
-            match = re.search(pattern, prompt, re.IGNORECASE | re.DOTALL)
-            if match:
-                greeting = match.group(1).strip()
+            # Use MULTILINE to match ^ at start of lines, search all matches and take last one
+            matches = list(re.finditer(pattern, prompt, re.IGNORECASE | re.MULTILINE))
+            if matches:
+                # Take the LAST match (greeting is typically at the end)
+                greeting = matches[-1].group(1).strip()
                 # Replace any remaining variables
                 greeting = greeting.replace("{{first_name}}", lead_name)
                 greeting = greeting.replace("{{lead_name}}", lead_name)

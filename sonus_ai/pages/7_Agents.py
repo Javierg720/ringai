@@ -31,9 +31,16 @@ from utils.config import get_config
 API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
 
 
-# Test voice phrase
+# Test voice phrase - Jordan Belfort style pitch
 TEST_VOICE_PHRASE = (
-    "Hello, I'm your agent from ringai. Do you like the sound of my voice?"
+    "Hi Steven… it's Jordan Belfort over at Stratton Oakmont in New York. "
+    "Listen — I know you're not looking to move on anything right now… "
+    "but I'm sitting on a major situation here with a company called Aerotyne International. "
+    "It is a cutting-edge… high-tech firm… out of the Midwest… "
+    "awaiting imminent patent approval on the next generation of radar detectors… "
+    "that have both the Air Force… and Boeing… just drooling. "
+    "Right now… the stock trades over-the-counter at a dollar fifty a share… "
+    "and by the way Steven — our analysts indicate it could go a hell of a lot higher than that."
 )
 
 # Edge TTS US English voices - High quality neural voices
@@ -676,7 +683,7 @@ with tab2:
 
     with voice_col2:
         st.write("")  # Spacer for alignment
-        # Test voice with default settings (speed/pitch from form will be used in "Play Voice Preview")
+        # Test voice - auto-play when clicked
         if st.button(
             "Test Voice", use_container_width=True, type="primary", key="test_voice_btn"
         ):
@@ -685,28 +692,19 @@ with tab2:
                     voice_model, TEST_VOICE_PHRASE, 1.0, 1.0
                 )
                 if audio_data:
-                    st.session_state.test_audio = audio_data
-                    st.session_state.test_audio_voice = voice_model
-                    st.session_state.test_audio_speed = 1.0
-                    st.session_state.test_audio_pitch = 1.0
-                    st.rerun()
+                    # Auto-play using HTML audio with autoplay
+                    import base64
+
+                    b64_audio = base64.b64encode(audio_data).decode()
+                    st.markdown(
+                        f"""<audio autoplay>
+                            <source src="data:audio/mp3;base64,{b64_audio}" type="audio/mp3">
+                        </audio>""",
+                        unsafe_allow_html=True,
+                    )
+                    st.success(f"Playing: {voice_model}")
                 else:
                     st.error("Failed to generate audio")
-
-    # Show audio player if test audio was generated
-    if "test_audio" in st.session_state and st.session_state.test_audio:
-        st.markdown(f"**Preview: {st.session_state.get('test_audio_voice', 'voice')}**")
-        settings_info = []
-        if st.session_state.get("test_audio_speed"):
-            settings_info.append(f"Speed: {st.session_state.test_audio_speed}x")
-        if st.session_state.get("test_audio_pitch"):
-            settings_info.append(f"Pitch: {st.session_state.test_audio_pitch}")
-        if settings_info:
-            st.caption(f'"{TEST_VOICE_PHRASE}" | {" | ".join(settings_info)}')
-        else:
-            st.caption(f'"{TEST_VOICE_PHRASE}"')
-        # Use st.audio for MP3 from gTTS
-        st.audio(st.session_state.test_audio, format="audio/mp3")
 
     st.markdown("---")
 

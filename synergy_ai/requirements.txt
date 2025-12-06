@@ -1,9 +1,0 @@
-streamlit>=1.38
-groq
-deepgram-sdk
-piper-tts
-onnxruntime
-panoramisk
-pandas
-python-dotenv
-numpy

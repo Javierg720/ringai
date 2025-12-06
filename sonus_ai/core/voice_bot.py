@@ -35,11 +35,9 @@ DOLLAR_AMOUNT_PATTERN = re.compile(
 )
 
 # =============================================================================
-# CONSENT DISCLAIMER - Must be played at start of every call
+# CONSENT DISCLAIMER - Disabled for now
 # =============================================================================
-CONSENT_DISCLAIMER = (
-    "This call may be recorded for quality assurance and training purposes."
-)
+CONSENT_DISCLAIMER = ""
 
 # =============================================================================
 # AUDIO PLAYBACK CONSTANTS
@@ -782,6 +780,9 @@ class VoiceBot:
         self.caller_phone: Optional[str] = None
         self.caller_name: str = "there"
         self.app_link_sent: bool = False
+        # Track qualification answers for SMS trigger
+        self.got_dollar_amount: bool = False
+        self.got_purpose: bool = False
 
         log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
 
@@ -819,6 +820,46 @@ class VoiceBot:
         has_money_context = any(phrase in text_lower for phrase in money_phrases)
         has_number = bool(re.search(r"\d+", text))
         return has_money_context and has_number
+
+    def _contains_purpose(self, text: str) -> bool:
+        """Check if text contains a purpose/use for the funding."""
+        purpose_keywords = [
+            "payroll",
+            "inventory",
+            "equipment",
+            "expansion",
+            "marketing",
+            "advertising",
+            "renovate",
+            "renovation",
+            "hire",
+            "hiring",
+            "buy",
+            "purchase",
+            "pay off",
+            "debt",
+            "bills",
+            "taxes",
+            "cash flow",
+            "working capital",
+            "grow",
+            "growth",
+            "new location",
+            "supplies",
+            "materials",
+            "vehicle",
+            "truck",
+            "machine",
+            "repair",
+            "upgrade",
+            "invest",
+            "opportunity",
+            "project",
+            "build",
+            "construction",
+        ]
+        text_lower = text.lower()
+        return any(keyword in text_lower for keyword in purpose_keywords)
 
     async def _send_application_link(self):
         """Send application link via SMS if not already sent."""
@@ -862,8 +903,9 @@ class VoiceBot:
             log.error("Failed to connect STT")
             return False
 
-        # Play consent disclaimer FIRST before any greeting (legal requirement)
-        await self._speak(CONSENT_DISCLAIMER)
+        # Play consent disclaimer if configured (disabled for now)
+        if CONSENT_DISCLAIMER:
+            await self._speak(CONSENT_DISCLAIMER)
 
         # Send initial greeting - use provided greeting or generate from LLM
         if initial_greeting:
@@ -963,10 +1005,19 @@ class VoiceBot:
 
         # Process final transcripts
         if is_final:
-            # Check for dollar amount and send application link
-            if not self.app_link_sent and self._contains_dollar_amount(transcript):
+            # Track qualification answers for SMS trigger
+            if self._contains_dollar_amount(transcript):
+                self.got_dollar_amount = True
+                log.info(f"Bot {self.bot_id}: Dollar amount detected in '{transcript}'")
+
+            if self._contains_purpose(transcript):
+                self.got_purpose = True
+                log.info(f"Bot {self.bot_id}: Purpose detected in '{transcript}'")
+
+            # Send application link only after BOTH dollar amount AND purpose are mentioned
+            if not self.app_link_sent and self.got_dollar_amount and self.got_purpose:
                 log.info(
-                    f"Bot {self.bot_id}: Dollar amount detected in '{transcript}' - sending app link"
+                    f"Bot {self.bot_id}: Both amount and purpose confirmed - sending app link"
                 )
                 asyncio.create_task(self._send_application_link())
 

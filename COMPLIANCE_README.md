@@ -1,11 +1,11 @@
-# Synergy AI - Compliance Module
+# Sonus AI - Compliance Module
 
 Production-grade compliance checker for outbound calling with DNC list management, TCPA enforcement, and opt-out tracking.
 
 ## Files Created
 
 ### Core Module
-- `/synergy_ai/core/compliance.py` (551 lines)
+- `/sonus_ai/core/compliance.py` (551 lines)
   - Main compliance checker implementation
   - DNC list checking
   - TCPA time enforcement (8am-9pm local time)
@@ -13,14 +13,14 @@ Production-grade compliance checker for outbound calling with DNC list managemen
   - Auto-disposition for compliance failures
 
 ### Storage Layer
-- `/synergy_ai/utils/storage.py` (116 lines)
+- `/sonus_ai/utils/storage.py` (116 lines)
   - SQLite database management
   - DNC list storage
   - Compliance violation logging
   - Call disposition tracking
 
 ### Database
-- `/synergy_ai/data/synergy.db`
+- `/sonus_ai/data/sonus.db`
   - SQLite database with 4 tables:
     - `dnc_list` - Do Not Call registry
     - `opt_outs` - Opt-out request tracking
@@ -31,7 +31,7 @@ Production-grade compliance checker for outbound calling with DNC list managemen
 
 ### 1. DNC (Do Not Call) List Management
 ```python
-from synergy_ai.core.compliance import get_compliance_checker
+from sonus_ai.core.compliance import get_compliance_checker
 
 checker = get_compliance_checker()
 
@@ -118,8 +118,8 @@ checker.auto_disposition(
 ## Integration with SIP Manager
 
 ```python
-from synergy_ai.core.compliance import get_compliance_checker
-from synergy_ai.core.sip_manager import get_sip_manager
+from sonus_ai.core.compliance import get_compliance_checker
+from sonus_ai.core.sip_manager import get_sip_manager
 
 async def make_compliant_call(phone: str):
     checker = get_compliance_checker()
@@ -143,7 +143,7 @@ async def make_compliant_call(phone: str):
     response = await sip.originate(
         endpoint="bot-trunk",
         exten=phone,
-        context="synergy-bot"
+        context="sonus-bot"
     )
 
     return response.get("Response") == "Success"
@@ -245,14 +245,14 @@ for entry in dnc_entries:
 ## Examples
 
 See these files for complete working examples:
-- `/synergy_ai/core/compliance_example.py` - Basic usage examples
-- `/synergy_ai/core/compliance_integration.py` - Integration with SIP Manager
+- `/sonus_ai/core/compliance_example.py` - Basic usage examples
+- `/sonus_ai/core/compliance_integration.py` - Integration with SIP Manager
 
 Run examples:
 ```bash
-cd /home/ubuntu/Desktop/synergy
-python3 -m synergy_ai.core.compliance_example
-python3 -m synergy_ai.core.compliance_integration
+cd /home/ubuntu/Desktop/sonus
+python3 -m sonus_ai.core.compliance_example
+python3 -m sonus_ai.core.compliance_integration
 ```
 
 ## Logging
