@@ -148,26 +148,6 @@ with info_col3:
 
 st.markdown("---")
 
-# ==================== TEST SETTINGS ====================
-st.markdown("### Test Settings")
-
-with st.form("test_settings_form"):
-    test_number = st.text_input(
-        "Test Destination Number",
-        value=db.get_setting("test_number", ""),
-        placeholder="+15551234567",
-        help="Number to call when testing (your cell phone)",
-    )
-
-    submitted = st.form_submit_button("Save", use_container_width=True)
-
-    if submitted:
-        if test_number:
-            db.set_setting("test_number", test_number)
-        st.success("Settings saved!")
-
-st.markdown("---")
-
 # ==================== SERVER CONTROLS ====================
 st.markdown("### Server Controls")
 
