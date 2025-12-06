@@ -784,6 +784,9 @@ class VoiceBot:
         self.got_dollar_amount: bool = False
         self.got_purpose: bool = False
 
+        # Live agent takeover flag
+        self.takeover_active: bool = False
+
         log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
 
     def _default_prompt(self) -> str:

@@ -476,6 +476,120 @@ async def events_stats():
     return broadcaster.stats
 
 
+# ==================== CALL TAKEOVER API ====================
+
+
+@app.post("/calls/{call_sid}/takeover")
+async def takeover_call(call_sid: str):
+    """
+    Take over a call from the AI bot.
+    Pauses the bot and returns connection info for live agent.
+    """
+    from api.media_stream import active_calls_manager
+
+    bot = await active_calls_manager.get(call_sid)
+    if not bot:
+        return JSONResponse(
+            status_code=404, content={"error": "Call not found", "call_sid": call_sid}
+        )
+
+    # Pause the bot (stop listening/speaking)
+    bot.takeover_active = True
+    bot.is_speaking = False
+
+    log.info(f"Call {call_sid} taken over by live agent")
+
+    return {
+        "success": True,
+        "call_sid": call_sid,
+        "status": "takeover_active",
+        "message": "Bot paused. You can now speak to the caller.",
+    }
+
+
+@app.post("/calls/{call_sid}/release")
+async def release_call(call_sid: str):
+    """
+    Release a call back to the AI bot.
+    Resumes bot operation after live agent is done.
+    """
+    from api.media_stream import active_calls_manager
+
+    bot = await active_calls_manager.get(call_sid)
+    if not bot:
+        return JSONResponse(
+            status_code=404, content={"error": "Call not found", "call_sid": call_sid}
+        )
+
+    # Resume the bot
+    bot.takeover_active = False
+
+    log.info(f"Call {call_sid} released back to bot")
+
+    return {
+        "success": True,
+        "call_sid": call_sid,
+        "status": "bot_active",
+        "message": "Bot resumed control of the call.",
+    }
+
+
+@app.post("/calls/{call_sid}/hangup")
+async def hangup_call(call_sid: str):
+    """Hang up a call."""
+    try:
+        from core.signalwire_manager import get_signalwire_manager
+
+        manager = get_signalwire_manager()
+        result = await manager.hangup(call_sid)
+        return result
+    except Exception as e:
+        return JSONResponse(
+            status_code=500, content={"error": str(e), "call_sid": call_sid}
+        )
+
+
+@app.get("/calls/active")
+async def get_active_calls():
+    """Get list of all active calls with their status."""
+    from api.media_stream import active_calls_manager
+
+    calls = active_calls_manager.get_all_sync()
+
+    result = []
+    for call_sid, bot in calls.items():
+        # Determine bot state
+        if getattr(bot, "takeover_active", False):
+            state = "takeover"
+        elif bot.is_speaking:
+            state = "speaking"
+        else:
+            state = "listening"
+
+        # Get last transcript snippet
+        transcript_snippet = ""
+        if hasattr(bot, "conversation") and bot.conversation:
+            last_turn = list(bot.conversation)[-1] if bot.conversation else None
+            if last_turn:
+                transcript_snippet = (
+                    last_turn.text[:100] if hasattr(last_turn, "text") else ""
+                )
+
+        result.append(
+            {
+                "call_sid": call_sid,
+                "state": state,
+                "is_speaking": bot.is_speaking,
+                "takeover_active": getattr(bot, "takeover_active", False),
+                "transcript_snippet": transcript_snippet,
+                "caller_phone": getattr(bot, "caller_phone", None),
+                "caller_name": getattr(bot, "caller_name", None),
+            }
+        )
+
+    return {"calls": result, "count": len(result)}
+
+
 def run_server():
     """Run the API server."""
     config = get_config()
