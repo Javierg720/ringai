@@ -97,6 +97,41 @@ class EdgeTTSProvider(TTSProvider):
             log.error(f"Edge TTS synthesis error: {e}")
             return None
 
+    async def synthesize_mp3(self, text: str) -> Optional[bytes]:
+        """
+        Synthesize text to MP3 audio (for browser playback).
+        """
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(
+                    f"{self.base_url}/v1/audio/speech",
+                    json={
+                        "model": "tts-1",
+                        "input": text,
+                        "voice": self.voice,
+                        "response_format": "mp3",
+                        "speed": self._rate,
+                    },
+                )
+
+                if response.status_code != 200:
+                    log.error(
+                        f"Edge TTS API error: {response.status_code} - {response.text}"
+                    )
+                    return None
+
+                mp3_data = response.content
+
+                if not mp3_data:
+                    log.warning("Edge TTS produced no audio")
+                    return None
+
+                return mp3_data
+
+        except Exception as e:
+            log.error(f"Edge TTS MP3 synthesis error: {e}")
+            return None
+
     async def synthesize_streaming(self, text: str) -> AsyncGenerator[bytes, None]:
         """Stream synthesized audio in sentence chunks."""
         import re
