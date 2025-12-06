@@ -1055,27 +1055,22 @@ def get_voice_call_html(
                 <label>Voice</label>
                 <select id="voiceSelect">
                     <option value="en-US-AvaNeural" {"selected" if current_voice == "en-US-AvaNeural" else ""}>Ava (Female) - BEST for Sales</option>
-                    <option value="en-US-AndrewNeural" {"selected" if current_voice == "en-US-AndrewNeural" else ""}>Andrew (Male)</option>
-                    <option value="en-US-EmmaNeural" {"selected" if current_voice == "en-US-EmmaNeural" else ""}>Emma (Female)</option>
-                    <option value="en-US-BrianNeural" {"selected" if current_voice == "en-US-BrianNeural" else ""}>Brian (Male)</option>
-                    <option value="en-US-JennyNeural" {"selected" if current_voice == "en-US-JennyNeural" else ""}>Jenny (Female)</option>
-                    <option value="en-US-GuyNeural" {"selected" if current_voice == "en-US-GuyNeural" else ""}>Guy (Male)</option>
+                    <option value="en-US-AndrewNeural" {"selected" if current_voice == "en-US-AndrewNeural" else ""}>Andrew (Male) - BEST for Sales</option>
+                    <option value="en-US-EmmaNeural" {"selected" if current_voice == "en-US-EmmaNeural" else ""}>Emma (Female) - Warm & Friendly</option>
+                    <option value="en-US-BrianNeural" {"selected" if current_voice == "en-US-BrianNeural" else ""}>Brian (Male) - Professional</option>
+                    <option value="en-US-JennyNeural" {"selected" if current_voice == "en-US-JennyNeural" else ""}>Jenny (Female) - Clear & Natural</option>
+                    <option value="en-US-GuyNeural" {"selected" if current_voice == "en-US-GuyNeural" else ""}>Guy (Male) - Confident</option>
                     <option value="en-US-AriaNeural" {"selected" if current_voice == "en-US-AriaNeural" else ""}>Aria (Female)</option>
-                    <option value="en-US-DavisNeural" {"selected" if current_voice == "en-US-DavisNeural" else ""}>Davis (Male)</option>
-                    <option value="en-US-AmberNeural" {"selected" if current_voice == "en-US-AmberNeural" else ""}>Amber (Female)</option>
-                    <option value="en-US-AshleyNeural" {"selected" if current_voice == "en-US-AshleyNeural" else ""}>Ashley (Female)</option>
-                    <option value="en-US-CoraNeural" {"selected" if current_voice == "en-US-CoraNeural" else ""}>Cora (Female)</option>
-                    <option value="en-US-ElizabethNeural" {"selected" if current_voice == "en-US-ElizabethNeural" else ""}>Elizabeth (Female)</option>
-                    <option value="en-US-MichelleNeural" {"selected" if current_voice == "en-US-MichelleNeural" else ""}>Michelle (Female)</option>
-                    <option value="en-US-MonicaNeural" {"selected" if current_voice == "en-US-MonicaNeural" else ""}>Monica (Female)</option>
-                    <option value="en-US-SaraNeural" {"selected" if current_voice == "en-US-SaraNeural" else ""}>Sara (Female)</option>
-                    <option value="en-US-AnaNeural" {"selected" if current_voice == "en-US-AnaNeural" else ""}>Ana (Female - Child)</option>
-                    <option value="en-US-BrandonNeural" {"selected" if current_voice == "en-US-BrandonNeural" else ""}>Brandon (Male)</option>
+                    <option value="en-US-AnaNeural" {"selected" if current_voice == "en-US-AnaNeural" else ""}>Ana (Female) - Young</option>
                     <option value="en-US-ChristopherNeural" {"selected" if current_voice == "en-US-ChristopherNeural" else ""}>Christopher (Male)</option>
-                    <option value="en-US-EricNeural" {"selected" if current_voice == "en-US-EricNeural" else ""}>Eric (Male)</option>
-                    <option value="en-US-JacobNeural" {"selected" if current_voice == "en-US-JacobNeural" else ""}>Jacob (Male)</option>
-                    <option value="en-US-JasonNeural" {"selected" if current_voice == "en-US-JasonNeural" else ""}>Jason (Male)</option>
-                    <option value="en-US-TonyNeural" {"selected" if current_voice == "en-US-TonyNeural" else ""}>Tony (Male)</option>
+                    <option value="en-US-EricNeural" {"selected" if current_voice == "en-US-EricNeural" else ""}>Eric (Male) - Deep</option>
+                    <option value="en-US-MichelleNeural" {"selected" if current_voice == "en-US-MichelleNeural" else ""}>Michelle (Female)</option>
+                    <option value="en-US-RogerNeural" {"selected" if current_voice == "en-US-RogerNeural" else ""}>Roger (Male) - Warm</option>
+                    <option value="en-US-SteffanNeural" {"selected" if current_voice == "en-US-SteffanNeural" else ""}>Steffan (Male) - Young</option>
+                    <option value="en-US-AvaMultilingualNeural" {"selected" if current_voice == "en-US-AvaMultilingualNeural" else ""}>Ava Multilingual (Female)</option>
+                    <option value="en-US-AndrewMultilingualNeural" {"selected" if current_voice == "en-US-AndrewMultilingualNeural" else ""}>Andrew Multilingual (Male)</option>
+                    <option value="en-US-EmmaMultilingualNeural" {"selected" if current_voice == "en-US-EmmaMultilingualNeural" else ""}>Emma Multilingual (Female)</option>
+                    <option value="en-US-BrianMultilingualNeural" {"selected" if current_voice == "en-US-BrianMultilingualNeural" else ""}>Brian Multilingual (Male)</option>
                 </select>
             </div>
             
