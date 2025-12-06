@@ -605,7 +605,7 @@ with tab1:
 
             with row_cols[0]:
                 is_selected = st.checkbox(
-                    "",
+                    "Select",
                     value=lead["id"] in st.session_state.leads_page["selected_leads"],
                     key=f"select_{lead['id']}",
                     label_visibility="collapsed",
