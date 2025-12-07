@@ -92,10 +92,8 @@ class BrowserTestSession:
             from groq import AsyncGroq
 
             # Use config for API key - falls back to GROQ_API_KEY if WIDGET_GROQ_API_KEY not set
-            from utils.config import get_config
-
-            config = get_config()
-            api_key = config.WIDGET_GROQ_API_KEY or config.GROQ_API_KEY
+            cfg = get_config()
+            api_key = cfg.WIDGET_GROQ_API_KEY or cfg.GROQ_API_KEY
             if not api_key:
                 raise ValueError(
                     "No GROQ API key configured. Set WIDGET_GROQ_API_KEY or GROQ_API_KEY in environment."
@@ -826,7 +824,6 @@ def get_voice_call_html(
     current_speed = agent_data.get("speed", 1.0)
     current_pitch = agent_data.get("pitch", 1.0)
     current_temp = agent_data.get("temperature", 0.7)
-
 
     return f'''
 <!DOCTYPE html>
