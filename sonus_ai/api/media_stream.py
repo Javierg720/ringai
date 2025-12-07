@@ -251,9 +251,6 @@ active_calls_manager = ActiveCallsManager()
 class MediaStreamHandler:
     """Handles a single SignalWire media stream connection."""
 
-    # Audio backpressure: max pending audio sends to prevent OOM
-    _audio_semaphore = asyncio.Semaphore(50)
-
     def __init__(
         self,
         websocket: WebSocket,
@@ -281,6 +278,27 @@ class MediaStreamHandler:
         self._registered_in_manager = False
         # Track consecutive keepalive failures for stale connection detection
         self._keepalive_failures = 0
+        # Audio backpressure: max pending audio sends per call (instance-level for scalability)
+        self._audio_semaphore = asyncio.Semaphore(10)
+
+    def _handle_bot_hangup(self):
+        """Handle hangup request from bot (when LLM says goodbye)."""
+        logger.info(f"Bot requested hangup for call {self.call_sid}")
+        asyncio.create_task(self._trigger_hangup())
+
+    async def _trigger_hangup(self):
+        """Signal SignalWire to end the call."""
+        try:
+            from starlette.websockets import WebSocketState
+
+            if self.websocket.client_state == WebSocketState.CONNECTED:
+                await self.websocket.send_text(
+                    json.dumps({"event": "stop", "streamSid": self.stream_sid})
+                )
+                logger.info(f"Sent stop event to SignalWire for call {self.call_sid}")
+            self.is_active = False
+        except Exception as e:
+            logger.error(f"Error triggering hangup for {self.call_sid}: {e}")
 
     def _extract_greeting(self, prompt: str, lead_name: str = "there") -> Optional[str]:
         """
@@ -463,11 +481,13 @@ class MediaStreamHandler:
                     edge_voice = voice_model
                     logger.info(f"Using Edge TTS voice: {edge_voice}")
                 else:
-                    # Legacy Piper voice - build path
-                    custom_model_path = (
-                        f"/home/ubuntu/Desktop/sonus/sonus_ai/models/{voice_model}.onnx"
+                    # Legacy Piper voice - build path using dynamic models directory
+                    from pathlib import Path
+
+                    models_dir = os.environ.get(
+                        "MODELS_DIR", str(Path(__file__).parent.parent / "models")
                     )
-                    import os
+                    custom_model_path = os.path.join(models_dir, f"{voice_model}.onnx")
 
                     if os.path.exists(custom_model_path):
                         piper_model_path = custom_model_path

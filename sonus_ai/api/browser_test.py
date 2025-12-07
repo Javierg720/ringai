@@ -91,10 +91,16 @@ class BrowserTestSession:
             # This keeps the widget separate from main dialer usage
             from groq import AsyncGroq
 
-            WIDGET_GROQ_API_KEY = (
-                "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"
-            )
-            self.groq_client = AsyncGroq(api_key=WIDGET_GROQ_API_KEY)
+            # Use config for API key - falls back to GROQ_API_KEY if WIDGET_GROQ_API_KEY not set
+            from utils.config import get_config
+
+            config = get_config()
+            api_key = config.WIDGET_GROQ_API_KEY or config.GROQ_API_KEY
+            if not api_key:
+                raise ValueError(
+                    "No GROQ API key configured. Set WIDGET_GROQ_API_KEY or GROQ_API_KEY in environment."
+                )
+            self.groq_client = AsyncGroq(api_key=api_key)
 
             logger.info(
                 f"Browser test session {self.session_id} initialized for agent '{self.agent_name}'"
@@ -428,42 +434,8 @@ async def update_agent_settings(agent_id: int, settings: AgentSettingsUpdate):
     return JSONResponse({"status": "ok", "updated": updates})
 
 
-@router.post("/reboot-server")
-async def reboot_server():
-    """Reboot the API server."""
-    import subprocess
-    import os
-    import sys
-
-    logger.info("Server reboot requested - restarting...")
-
-    # Get the current working directory and command
-    cwd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    # Start a new server process before exiting
-    subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "api.server:app",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8080",
-        ],
-        cwd=cwd,
-        start_new_session=True,
-        stdout=open("/tmp/api.log", "w"),
-        stderr=subprocess.STDOUT,
-    )
-
-    # Schedule shutdown of current process
-    import asyncio
-
-    asyncio.get_event_loop().call_later(1, lambda: os._exit(0))
-
-    return JSONResponse({"status": "ok", "message": "Server rebooting..."})
+# REMOVED: /reboot-server endpoint - security vulnerability (unauthenticated server restart)
+# Server restarts should be handled through systemd, supervisor, or other infrastructure tools
 
 
 @router.websocket("/browser-test/{agent_id}")
