@@ -12,7 +12,7 @@ from utils.storage import get_db
 from utils.styling import apply_ios_styling, render_sidebar
 
 # API URL - use environment variable or default
-API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.Sonus AI.us")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
 
 # Apply iOS 18.2 dark mode styling
 apply_ios_styling()
@@ -51,12 +51,12 @@ with status_col1:
     st.markdown(
         f"""
         <div style="
-            background: #1e1e1e;
+            background: #ffffff;
             border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.06);
+            border: 1px solid rgba(0,0,0,0.08);
             padding: 1rem;
         ">
-            <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem;">API Server</div>
+            <div style="color: #1d1d1f; font-size: 0.8rem;">API Server</div>
             <div style="color: {api_color}; font-size: 1.2rem; font-weight: 600; margin-top: 0.25rem;">{api_status}</div>
             <div style="color: rgba(255,255,255,0.5); font-size: 0.7rem; margin-top: 0.25rem;">Active Calls: {active_calls}</div>
         </div>
@@ -86,12 +86,12 @@ with status_col2:
     st.markdown(
         f"""
         <div style="
-            background: #1e1e1e;
+            background: #ffffff;
             border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.06);
+            border: 1px solid rgba(0,0,0,0.08);
             padding: 1rem;
         ">
-            <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem;">SignalWire</div>
+            <div style="color: #1d1d1f; font-size: 0.8rem;">SignalWire</div>
             <div style="color: {sw_color}; font-size: 1.2rem; font-weight: 600; margin-top: 0.25rem;">{sw_status}</div>
             <div style="color: rgba(255,255,255,0.5); font-size: 0.7rem; margin-top: 0.25rem;">Cloud Telephony</div>
         </div>
@@ -103,12 +103,12 @@ with status_col3:
     st.markdown(
         """
         <div style="
-            background: #1e1e1e;
+            background: #ffffff;
             border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.06);
+            border: 1px solid rgba(0,0,0,0.08);
             padding: 1rem;
         ">
-            <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem;">Database</div>
+            <div style="color: #1d1d1f; font-size: 0.8rem;">Database</div>
             <div style="color: #22c55e; font-size: 1.2rem; font-weight: 600; margin-top: 0.25rem;">Connected</div>
             <div style="color: rgba(255,255,255,0.5); font-size: 0.7rem; margin-top: 0.25rem;">SQLite</div>
         </div>

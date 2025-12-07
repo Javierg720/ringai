@@ -28,7 +28,7 @@ from utils.prompts import get_variable_buttons, AVAILABLE_VARIABLES
 from utils.config import get_config
 
 # API URL - use environment variable or default
-API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.Sonus AI.us")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
 
 
 # Test voice phrase - Jordan Belfort style pitch
@@ -109,11 +109,18 @@ def generate_test_audio(
             except:
                 tts_url = f"{API_BASE_URL}/tts/v1/audio/speech"
 
+            # Use SSML for pitch control if pitch != 1.0
+            input_text = text
+            if pitch and pitch != 1.0:
+                pitch_percent = int((pitch - 1.0) * 100)
+                pitch_str = f"+{pitch_percent}%" if pitch_percent >= 0 else f"{pitch_percent}%"
+                input_text = f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
+            
             response = httpx.post(
                 tts_url,
                 json={
                     "model": "tts-1",
-                    "input": text,
+                    "input": input_text,
                     "voice": voice_model,
                     "response_format": "mp3",
                     "speed": speed or 1.0,
@@ -215,8 +222,8 @@ if "agent_vm_draft" not in st.session_state:
 
 
 # ==================== EDIT AGENT DIALOG ====================
-@st.dialog("Edit Agent", width="large")
-def edit_agent_dialog(agent_id):
+def render_edit_agent_tab(agent_id):
+    """Render the edit agent tab content."""
     agent = db.get_agent(agent_id)
     if not agent:
         st.error("Agent not found")
@@ -273,40 +280,34 @@ def edit_agent_dialog(agent_id):
             0.05,
         )
 
-    # Talk to Agent button - links to voice call
+    # Test Voice button
     test_col1, test_col2, test_col3 = st.columns([1, 2, 1])
     with test_col2:
-        voice_call_url = f"{API_BASE_URL}/media/voice-call/{agent_id}"
-        st.link_button(
-            "Talk to Agent",
-            voice_call_url,
+        if st.button(
+            "Test Voice",
+            key="test_edit_voice",
             use_container_width=True,
-            help="Have a voice conversation with this agent",
-        )
-
-    # Keep old audio preview logic but hidden (for backwards compatibility)
-    if False and st.button(
-        "Play Voice Preview",
-        key="test_edit_voice",
-        use_container_width=True,
-        type="primary",
-    ):
-        with st.spinner(f"Generating (Speed: {edit_speed}x, Pitch: {edit_pitch})..."):
-            audio_data = generate_test_audio(
-                edit_voice, TEST_VOICE_PHRASE, edit_speed, edit_pitch
-            )
-            if audio_data:
-                st.session_state.edit_dialog_audio = audio_data
-                st.session_state.edit_dialog_voice = edit_voice
-                st.session_state.edit_dialog_speed = edit_speed
-                st.session_state.edit_dialog_pitch = edit_pitch
-                # Show audio immediately in the button context
-                st.markdown(
-                    f"**Preview: {edit_voice}** | Speed: {edit_speed}x | Pitch: {edit_pitch}"
+            type="primary",
+        ):
+            with st.spinner(f"Generating (Speed: {edit_speed}x, Pitch: {edit_pitch})..."):
+                audio_data = generate_test_audio(
+                    edit_voice, TEST_VOICE_PHRASE, edit_speed, edit_pitch
                 )
-                st.audio(audio_data, format="audio/mp3")
-            else:
-                st.error("Failed to generate audio")
+                if audio_data:
+                    st.session_state.edit_dialog_audio = audio_data
+                    st.session_state.edit_dialog_voice = edit_voice
+                    
+        # Show audio player if we have audio
+        if st.session_state.get("edit_dialog_audio"):
+            import base64
+            b64_audio = base64.b64encode(st.session_state.edit_dialog_audio).decode()
+            st.markdown(
+                f"""<audio autoplay>
+                    <source src="data:audio/mp3;base64,{b64_audio}" type="audio/mp3">
+                </audio>""",
+                unsafe_allow_html=True,
+            )
+            st.success(f"Playing: {st.session_state.get('edit_dialog_voice', edit_voice)}")
 
     edit_prompt = st.text_area(
         "Agent Prompt *", value=agent.get("prompt", ""), height=200, key="dialog_prompt"
@@ -351,15 +352,15 @@ def edit_agent_dialog(agent_id):
             st.rerun()
 
 
-# Tabs
-tab1, tab2, tab3 = st.tabs(["Agents", "Create", "Training"])
+# Tabs - Edit tab only shows when an agent is selected for editing
+if st.session_state.get("editing_agent_id"):
+    tab1, tab2, tab3, tab4 = st.tabs(["Agents", "Edit Agent", "Create", "Training"])
+else:
+    tab1, tab3, tab4 = st.tabs(["Agents", "Create", "Training"])
+    tab2 = None
 
 # ==================== TAB 1: AGENTS LIST ====================
 with tab1:
-    # Show edit dialog if editing
-    if st.session_state.editing_agent_id:
-        edit_agent_dialog(st.session_state.editing_agent_id)
-
     st.markdown("### Configured AI Agents")
 
     # Get all agents
@@ -384,20 +385,42 @@ with tab1:
         with col2:
             st.write("")  # Spacer
             st.write("")  # Spacer
-            if st.button("Edit", use_container_width=True, key="edit_agent_btn"):
-                if selected_agent_name != "-- Select --":
-                    # Find agent by name
-                    selected_agent = next(
-                        (a for a in agents if a["name"] == selected_agent_name), None
-                    )
-                    if selected_agent:
-                        st.session_state.editing_agent_id = selected_agent["id"]
-                        st.session_state.edit_button_clicked = True
+            # Check if we're in rename mode
+            if st.session_state.get("rename_agent_mode"):
+                new_name = st.text_input("New name:", key="rename_input", label_visibility="collapsed")
+                rename_col1, rename_col2 = st.columns(2)
+                with rename_col1:
+                    if st.button("✓", key="rename_save", type="primary", use_container_width=True):
+                        if new_name and new_name.strip():
+                            agent_id = st.session_state.get("rename_agent_id")
+                            if agent_id and db.update_agent(agent_id, name=new_name.strip()):
+                                st.success(f"Renamed to: {new_name}")
+                                st.session_state["rename_agent_mode"] = False
+                                st.session_state["rename_agent_id"] = None
+                                st.rerun()
+                            else:
+                                st.error("Failed to rename")
+                        else:
+                            st.error("Enter a name")
+                with rename_col2:
+                    if st.button("✕", key="rename_cancel", use_container_width=True):
+                        st.session_state["rename_agent_mode"] = False
+                        st.session_state["rename_agent_id"] = None
                         st.rerun()
-                else:
-                    st.warning("Please select an agent to edit")
+            else:
+                if st.button("Rename", use_container_width=True, key="rename_agent_btn"):
+                    if selected_agent_name != "-- Select --":
+                        selected_agent = next(
+                            (a for a in agents if a["name"] == selected_agent_name), None
+                        )
+                        if selected_agent:
+                            st.session_state["rename_agent_mode"] = True
+                            st.session_state["rename_agent_id"] = selected_agent["id"]
+                            st.rerun()
+                    else:
+                        st.warning("Please select an agent to rename")
 
-        with col3:
+        with col4:
             st.write("")  # Spacer
             st.write("")  # Spacer
             # Check if we're in delete confirmation mode
@@ -450,7 +473,7 @@ with tab1:
                     else:
                         st.warning("Please select an agent to delete")
 
-        with col4:
+        with col3:
             st.write("")  # Spacer
             st.write("")  # Spacer
             if st.button("Clone", use_container_width=True, key="clone_agent_btn"):
@@ -609,13 +632,13 @@ with tab1:
         st.markdown(
             """
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 border-top: 3px solid #007AFF;
                 padding: 3rem;
                 text-align: center;
-                color: rgba(255,255,255,0.7);
+                color: #6e6e73;
             ">
                 <div style="font-size: 2.5rem; margin-bottom: 1rem;">🤖</div>
                 <div style="font-size: 1.25rem; margin-bottom: 0.5rem; color: #007AFF;">No Agents Yet</div>
@@ -629,32 +652,25 @@ with tab1:
             # Switch to Create tab (tab index 1)
             st.info("Switch to the 'Create' tab above to create your first agent.")
 
-# ==================== TAB 2: CREATE/EDIT AGENT ====================
-with tab2:
-    # Check if editing existing agent
-    agent_data = None
-    if st.session_state.editing_agent_id:
-        agent_data = db.get_agent(st.session_state.editing_agent_id)
-        st.markdown(f"### Edit Agent: {agent_data['name']}")
+# ==================== TAB 2: EDIT AGENT ====================
+if tab2 is not None:
+    with tab2:
+        if st.session_state.get("editing_agent_id"):
+            render_edit_agent_tab(st.session_state.editing_agent_id)
+        else:
+            st.info("Select an agent from the Agents tab and click Edit to modify it here.")
 
-        # Load agent data into session state drafts (only once when starting edit)
-        if f"loaded_agent_{st.session_state.editing_agent_id}" not in st.session_state:
-            st.session_state.agent_prompt_draft = agent_data.get("prompt", "") or ""
-            st.session_state.agent_vm_draft = agent_data.get("vm_message", "") or ""
-            st.session_state[f"loaded_agent_{st.session_state.editing_agent_id}"] = True
-
-        # Cancel edit button
-        if st.button("Back to Create New Agent"):
-            st.session_state.editing_agent_id = None
-            st.session_state.agent_prompt_draft = ""
-            st.session_state.agent_vm_draft = ""
-            # Clear loaded flag
-            for key in list(st.session_state.keys()):
-                if key.startswith("loaded_agent_"):
-                    del st.session_state[key]
-            st.rerun()
-    else:
-        st.markdown("### Create New Agent")
+# ==================== TAB 3: CREATE AGENT ====================
+with tab3:
+    st.markdown("### Create New Agent")
+    
+    # Initialize session state for form
+    if "agent_prompt_draft" not in st.session_state:
+        st.session_state.agent_prompt_draft = ""
+    if "agent_vm_draft" not in st.session_state:
+        st.session_state.agent_vm_draft = ""
+    
+    agent_data = None  # Always None for create tab
 
     # ========== VOICE SELECTION (Outside Form) ==========
     st.markdown(
@@ -938,8 +954,8 @@ Thank you!""",
             else:
                 st.error("Failed to generate audio preview")
 
-# ==================== TAB 3: TRAINING ====================
-with tab3:
+# ==================== TAB 4: TRAINING ====================
+with tab4:
     st.markdown("### Agent Training")
     st.caption(
         "Test your agents with an interactive chat interface. Edit the prompt in real-time and test changes."
@@ -978,21 +994,83 @@ with tab3:
                         "prompt", ""
                     )
                     st.session_state.training_agent_loaded = selected_agent["id"]
+                    # Also load voice settings
+                    st.session_state.training_voice = selected_agent.get("voice_model", "en-US-AvaNeural")
+                    st.session_state.training_speed = selected_agent.get("speed", 1.0)
+                    st.session_state.training_pitch = selected_agent.get("pitch", 1.0)
 
-                with train_col2:
-                    voice_name = EDGE_VOICES.get(
-                        selected_agent.get("voice_model", ""),
-                        selected_agent.get("voice_model", "Default"),
-                    )
-                    st.metric(
+                st.markdown("---")
+                
+                # Voice Settings Section
+                st.markdown("#### Voice Settings")
+                
+                voice_col1, voice_col2, voice_col3, voice_col4 = st.columns([2, 1, 1, 1])
+                
+                with voice_col1:
+                    # Voice selection dropdown
+                    voice_options = list(PIPER_VOICES.keys())
+                    current_voice = st.session_state.get("training_voice", selected_agent.get("voice_model", "en-US-AvaNeural"))
+                    current_index = voice_options.index(current_voice) if current_voice in voice_options else 0
+                    
+                    training_voice = st.selectbox(
                         "Voice",
-                        voice_name.split(" - ")[0]
-                        if " - " in str(voice_name)
-                        else voice_name,
+                        options=voice_options,
+                        format_func=lambda x: PIPER_VOICES.get(x, x),
+                        index=current_index,
+                        key="training_voice_select",
                     )
-
-                with train_col3:
-                    st.metric("Speed", f"{selected_agent.get('speed', 1.0):.1f}x")
+                    st.session_state.training_voice = training_voice
+                
+                with voice_col2:
+                    training_speed = st.slider(
+                        "Speed",
+                        0.5, 2.0,
+                        float(st.session_state.get("training_speed", selected_agent.get("speed", 1.0))),
+                        0.1,
+                        key="training_speed_slider",
+                    )
+                    st.session_state.training_speed = training_speed
+                
+                with voice_col3:
+                    training_pitch = st.slider(
+                        "Pitch",
+                        0.5, 2.0,
+                        float(st.session_state.get("training_pitch", selected_agent.get("pitch", 1.0))),
+                        0.1,
+                        key="training_pitch_slider",
+                    )
+                    st.session_state.training_pitch = training_pitch
+                
+                with voice_col4:
+                    st.write("")  # Spacer
+                    if st.button("Test Voice", key="training_test_voice", use_container_width=True, type="primary"):
+                        with st.spinner("Generating..."):
+                            audio_data = generate_test_audio(
+                                training_voice, TEST_VOICE_PHRASE, training_speed, training_pitch
+                            )
+                            if audio_data:
+                                st.session_state.training_audio = audio_data
+                
+                # Play audio if available
+                if st.session_state.get("training_audio"):
+                    import base64
+                    b64_audio = base64.b64encode(st.session_state.training_audio).decode()
+                    st.markdown(
+                        f"""<audio autoplay>
+                            <source src="data:audio/mp3;base64,{b64_audio}" type="audio/mp3">
+                        </audio>""",
+                        unsafe_allow_html=True,
+                    )
+                
+                # Save voice settings button
+                if st.button("Save Voice Settings", key="save_training_voice"):
+                    db.update_agent(
+                        selected_agent["id"],
+                        voice_model=training_voice,
+                        speed=training_speed,
+                        pitch=training_pitch,
+                    )
+                    st.success("Voice settings saved!")
 
                 st.markdown("---")
 

@@ -207,13 +207,13 @@ if not calls:
     st.markdown(
         """
         <div style="
-            background: #1e1e1e;
+            background: #ffffff;
             border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.06);
+            border: 1px solid rgba(0,0,0,0.08);
             border-top: 3px solid #007AFF;
             padding: 3rem;
             text-align: center;
-            color: rgba(255,255,255,0.7);
+            color: #6e6e73;
         ">
             <div style="font-size: 2.5rem; margin-bottom: 1rem;">📞</div>
             <div style="font-size: 1.25rem; margin-bottom: 0.5rem; color: #007AFF;">No Active Calls</div>

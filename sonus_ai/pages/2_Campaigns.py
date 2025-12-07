@@ -70,13 +70,13 @@ def render_campaigns_table():
         st.markdown(
             """
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 border-top: 3px solid #007AFF;
                 padding: 3rem;
                 text-align: center;
-                color: rgba(255,255,255,0.7);
+                color: #6e6e73;
             ">
                 <div style="font-size: 2.5rem; margin-bottom: 1rem;">📋</div>
                 <div style="font-size: 1.25rem; margin-bottom: 0.5rem; color: #007AFF;">No Campaigns Yet</div>
@@ -153,6 +153,12 @@ def render_campaigns_table():
 
             with col1:
                 st.markdown(f"**{campaign['name']}**")
+                # Show agent name
+                agent_id = campaign.get("agent_id")
+                if agent_id:
+                    agent = db.get_agent(agent_id)
+                    agent_name = agent["name"] if agent else "Unknown"
+                    st.caption(f"Agent: {agent_name}")
                 st.markdown(
                     get_campaign_status_badge(campaign["status"]),
                     unsafe_allow_html=True,
@@ -291,12 +297,42 @@ def render_campaigns_table():
 def render_edit_campaign_form(campaign: Dict):
     """Render form to edit existing campaign."""
     campaign_id = campaign["id"]
+    db = get_db()
 
     with st.form(f"edit_campaign_form_{campaign_id}"):
         st.markdown("### Edit Campaign")
 
         # Campaign name
         name = st.text_input("Campaign Name", value=campaign["name"])
+
+        # Agent selection
+        all_agents = db.get_all_agents()
+        selected_agent_id = campaign.get("agent_id")
+        
+        if all_agents:
+            agent_options = {agent["name"]: agent["id"] for agent in all_agents}
+            agent_names = list(agent_options.keys())
+            
+            # Find current agent index
+            current_agent_name = None
+            for agent in all_agents:
+                if agent["id"] == selected_agent_id:
+                    current_agent_name = agent["name"]
+                    break
+            
+            default_index = 0
+            if current_agent_name and current_agent_name in agent_names:
+                default_index = agent_names.index(current_agent_name)
+            
+            selected_agent_name = st.selectbox(
+                "AI Agent",
+                options=agent_names,
+                index=default_index,
+                help="Select the AI agent for this campaign",
+            )
+            selected_agent_id = agent_options[selected_agent_name]
+        else:
+            st.warning("No agents available.")
 
         # Bot count
         bot_count = st.number_input(
@@ -327,9 +363,12 @@ def render_edit_campaign_form(campaign: Dict):
         with col1:
             if st.form_submit_button("Save Changes", type="primary"):
                 try:
-                    db = get_db()
                     db.update_campaign(
-                        campaign_id, name=name, bot_count=bot_count, ratio=ratio
+                        campaign_id, 
+                        name=name, 
+                        bot_count=bot_count, 
+                        ratio=ratio,
+                        agent_id=selected_agent_id,
                     )
                     st.success("Campaign updated successfully!")
                     st.session_state[f"edit_campaign_{campaign_id}"] = False
@@ -569,7 +608,7 @@ def main():
             """
             <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="display: inline-block; width: 8px; height: 8px; background: #30D158; border-radius: 50%; box-shadow: 0 0 8px #30D158; animation: pulse 2s infinite;"></span>
-                <span style="color: rgba(255, 255, 255, 0.9); font-size: 0.875rem;">Live Updates Active</span>
+                <span style="color: #1d1d1f; font-size: 0.875rem;">Live Updates Active</span>
             </div>
             <style>
             @keyframes pulse {

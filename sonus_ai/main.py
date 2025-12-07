@@ -322,16 +322,16 @@ def main():
         st.markdown(
             f"""
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 border-left: 3px solid #007AFF;
                 padding: 1rem;
                 margin-bottom: 1rem;
             ">
-                <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem; margin-bottom: 0.5rem;">API Server</div>
+                <div style="color: #1d1d1f; font-size: 0.8rem; margin-bottom: 0.5rem;">API Server</div>
                 <div style="color: {api_color}; font-size: 1.25rem; font-weight: 600;">{api_status}</div>
-                <div style="color: rgba(255,255,255,0.7); font-size: 0.75rem; margin-top: 0.25rem;">localhost:8080</div>
+                <div style="color: #6e6e73; font-size: 0.75rem; margin-top: 0.25rem;">localhost:8080</div>
             </div>
         """,
             unsafe_allow_html=True,
@@ -343,15 +343,15 @@ def main():
         st.markdown(
             f"""
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 padding: 1rem;
                 margin-bottom: 1rem;
             ">
-                <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem; margin-bottom: 0.5rem;">SignalWire</div>
+                <div style="color: #1d1d1f; font-size: 0.8rem; margin-bottom: 0.5rem;">SignalWire</div>
                 <div style="color: {sw_color}; font-size: 1.25rem; font-weight: 600;">{sw_connected}</div>
-                <div style="color: rgba(255,255,255,0.7); font-size: 0.75rem; margin-top: 0.25rem;">Cloud Telephony</div>
+                <div style="color: #6e6e73; font-size: 0.75rem; margin-top: 0.25rem;">Cloud Telephony</div>
             </div>
         """,
             unsafe_allow_html=True,
@@ -363,16 +363,16 @@ def main():
         st.markdown(
             f"""
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 border-left: 3px solid #007AFF;
                 padding: 1rem;
                 margin-bottom: 1rem;
             ">
-                <div style="color: rgba(255,255,255,0.8); font-size: 0.8rem; margin-bottom: 0.5rem;">Media Streams</div>
+                <div style="color: #1d1d1f; font-size: 0.8rem; margin-bottom: 0.5rem;">Media Streams</div>
                 <div style="color: {stream_color}; font-size: 1.25rem; font-weight: 600;">{stream_count} Active</div>
-                <div style="color: rgba(255,255,255,0.7); font-size: 0.75rem; margin-top: 0.25rem;">WebSocket Connections</div>
+                <div style="color: #6e6e73; font-size: 0.75rem; margin-top: 0.25rem;">WebSocket Connections</div>
             </div>
         """,
             unsafe_allow_html=True,
@@ -435,15 +435,15 @@ def main():
                         st.markdown(
                             f"""
                             <div style="
-                                background: #1e1e1e;
+                                background: #ffffff;
                                 border-radius: 12px;
-                                border: 1px solid rgba(255,255,255,0.06);
+                                border: 1px solid rgba(0,0,0,0.08);
                                 padding: 1rem;
                                 margin-bottom: 1rem;
                                 border-left: 3px solid {status_color};
                             ">
                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                    <span style="color: #ffffff; font-weight: 600; font-size: 0.85rem;">
+                                    <span style="color: #1d1d1f; font-weight: 600; font-size: 0.85rem;">
                                         {call.get("call_sid", "")[:12]}...
                                     </span>
                                     <span style="
@@ -458,10 +458,10 @@ def main():
                                         {status}
                                     </span>
                                 </div>
-                                <div style="color: rgba(255,255,255,0.9); font-size: 0.8rem; margin-bottom: 0.25rem;">
+                                <div style="color: #1d1d1f; font-size: 0.8rem; margin-bottom: 0.25rem;">
                                     To: {call.get("to_number", "Unknown")}
                                 </div>
-                                <div style="color: rgba(255,255,255,0.75); font-size: 0.75rem;">
+                                <div style="color: #6e6e73; font-size: 0.75rem;">
                                     Duration: {format_duration(duration)}
                                 </div>
                             </div>
@@ -472,12 +472,12 @@ def main():
         st.markdown(
             """
             <div style="
-                background: #1e1e1e;
+                background: #ffffff;
                 border-radius: 12px;
-                border: 1px solid rgba(255,255,255,0.06);
+                border: 1px solid rgba(0,0,0,0.08);
                 padding: 2rem;
                 text-align: center;
-                color: rgba(255,255,255,0.7);
+                color: #6e6e73;
             ">
                 <div style="font-size: 2rem; margin-bottom: 0.5rem;">📞</div>
                 <div style="font-size: 1rem;">No active calls</div>
@@ -489,83 +489,25 @@ def main():
 
     st.markdown("<div style='margin-bottom: 2rem;'></div>", unsafe_allow_html=True)
 
-    # ========== CHARTS & ACTIVITY SECTION ==========
-    chart_col, activity_col = st.columns([2, 1])
+    # ========== CHARTS SECTION ==========
+    st.markdown(
+        '<h2 style="margin-bottom: 1rem;">Calls per Hour (Last 24h)</h2>',
+        unsafe_allow_html=True,
+    )
 
-    with chart_col:
-        st.markdown(
-            '<h2 style="margin-bottom: 1rem;">Calls per Hour (Last 24h)</h2>',
-            unsafe_allow_html=True,
+    hourly_data = get_hourly_calls_data()
+    if any(d["Calls"] > 0 for d in hourly_data):
+        chart_df = pd.DataFrame(hourly_data)
+        st.line_chart(chart_df.set_index("Hour"), height=300)
+    else:
+        # Empty state chart
+        chart_df = pd.DataFrame(hourly_data)
+        st.line_chart(chart_df.set_index("Hour"), height=300)
+        st.caption(
+            "No call data in the last 24 hours. Start a campaign to see activity."
         )
 
-        hourly_data = get_hourly_calls_data()
-        if any(d["Calls"] > 0 for d in hourly_data):
-            chart_df = pd.DataFrame(hourly_data)
-            st.line_chart(chart_df.set_index("Hour"), height=300)
-        else:
-            # Empty state chart
-            chart_df = pd.DataFrame(hourly_data)
-            st.line_chart(chart_df.set_index("Hour"), height=300)
-            st.caption(
-                "No call data in the last 24 hours. Start a campaign to see activity."
-            )
 
-    with activity_col:
-        st.markdown(
-            '<h2 style="margin-bottom: 1rem; color: #007AFF;">Live Activity Feed</h2>',
-            unsafe_allow_html=True,
-        )
-
-        activity_html = """
-        <div style="
-            background: #1e1e1e;
-            border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.06);
-            border-top: 3px solid #007AFF;
-            padding: 1rem;
-            max-height: 400px;
-            overflow-y: auto;
-        ">
-        """
-
-        if not activities:
-            activity_html += """
-            <div style="
-                padding: 2rem;
-                text-align: center;
-                color: rgba(255,255,255,0.7);
-            ">
-                <div style="font-size: 1rem; margin-bottom: 0.5rem;">No activity yet</div>
-                <div style="font-size: 0.8rem;">Call history will appear here</div>
-            </div>
-            """
-        else:
-            for activity in activities[:10]:
-                status = activity.get("status", "unknown")
-                status_color = get_status_color(status)
-                duration_text = (
-                    f" ({activity['duration']})" if activity.get("duration") else ""
-                )
-
-                activity_html += f"""
-                <div style="
-                    padding: 0.75rem;
-                    margin-bottom: 0.5rem;
-                    border-radius: 8px;
-                    background: rgba(255, 255, 255, 0.03);
-                    border-left: 3px solid {status_color};
-                ">
-                    <div style="color: rgba(255,255,255,0.9); font-size: 0.85rem;">
-                        {activity["action"]} <strong>{activity["target"]}</strong>{duration_text}
-                    </div>
-                    <div style="color: rgba(255,255,255,0.7); font-size: 0.75rem; margin-top: 0.25rem;">
-                        {status} - {activity["time_ago"]}
-                    </div>
-                </div>
-                """
-
-        activity_html += "</div>"
-        st.markdown(activity_html, unsafe_allow_html=True)
 
     # Footer spacing
     st.markdown("<br>" * 2, unsafe_allow_html=True)

@@ -263,7 +263,8 @@ def edit_lead_dialog(lead_id):
 
     with edit_col1:
         edit_phone = st.text_input("Phone *", value=lead_to_edit["phone"] or "")
-        edit_name = st.text_input("Name", value=lead_to_edit["name"] or "")
+        edit_firstname = st.text_input("First Name", value=lead_to_edit.get("firstname") or "")
+        edit_lastname = st.text_input("Last Name", value=lead_to_edit.get("lastname") or "")
         edit_email = st.text_input("Email", value=lead_to_edit["email"] or "")
         edit_company = st.text_input("Company", value=lead_to_edit.get("company") or "")
 
@@ -301,7 +302,8 @@ def edit_lead_dialog(lead_id):
                 db.update_lead(
                     lead_id,
                     phone=normalize_phone(edit_phone),
-                    name=edit_name if edit_name else None,
+                    firstname=edit_firstname if edit_firstname else None,
+                    lastname=edit_lastname if edit_lastname else None,
                     email=edit_email if edit_email else None,
                     company=edit_company if edit_company else None,
                     status=edit_status,
@@ -725,7 +727,7 @@ with tab1:
                         st.rerun()
 
             st.markdown(
-                "<hr style='margin: 0.25rem 0; border-color: rgba(255,255,255,0.06);'>",
+                "<hr style='margin: 0.25rem 0; border-color: rgba(0,0,0,0.08);'>",
                 unsafe_allow_html=True,
             )
     else:
@@ -1020,7 +1022,8 @@ with tab3:
                 help="Required field",
             )
 
-            name_input = st.text_input("Name", placeholder="e.g., John Doe")
+            firstname_input = st.text_input("First Name", placeholder="e.g., John")
+            lastname_input = st.text_input("Last Name", placeholder="e.g., Doe")
 
         with col2:
             email_input = st.text_input("Email", placeholder="e.g., john@example.com")
@@ -1066,7 +1069,8 @@ with tab3:
                     # Create lead
                     lead_id = db.create_lead(
                         phone=normalized_phone,
-                        name=name_input if name_input else None,
+                        firstname=firstname_input if firstname_input else None,
+                        lastname=lastname_input if lastname_input else None,
                         email=email_input if email_input else None,
                         campaign_id=campaign_id,
                     )
@@ -1083,7 +1087,7 @@ with tab3:
 st.markdown("---")
 st.markdown(
     """
-    <div style='text-align: center; color: rgba(255, 255, 255, 0.8); font-size: 0.875rem;'>
+    <div style='text-align: center; color: #1d1d1f; font-size: 0.875rem;'>
         Sonus AI Lead Management • Built with Streamlit
     </div>
     """,

@@ -515,6 +515,9 @@ class MediaStreamHandler:
                 )
                 logger.info(f"Caller info set for SMS: {self.to_number}")
 
+            # Set hangup callback so LLM can end the call
+            self.bot.on_hangup = self._handle_bot_hangup
+
             # Start keep-alive task to prevent SignalWire timeout
             self.keepalive_task = asyncio.create_task(self.send_keepalive())
 

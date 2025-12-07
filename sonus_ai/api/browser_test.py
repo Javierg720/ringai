@@ -256,7 +256,8 @@ class BrowserTestSession:
         greeting = self._extract_greeting()
 
         if not greeting:
-            greeting = f"Hello! I'm {self.agent_name}. How can I help you today?"
+            # Use a natural phone greeting - like picking up a call
+            greeting = "Hello?"
 
         logger.info(f"Browser test {self.session_id} greeting: {greeting[:100]}...")
 

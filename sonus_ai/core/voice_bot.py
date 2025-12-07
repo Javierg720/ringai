@@ -261,11 +261,20 @@ class EdgeTTSProvider:
                 return cached_audio
 
             client = await self._get_client()
+            
+            # Use SSML for pitch control if pitch != 1.0
+            input_text = text
+            if self._pitch != 1.0:
+                # Convert pitch to percentage: 1.0 = 0%, 0.5 = -50%, 1.5 = +50%
+                pitch_percent = int((self._pitch - 1.0) * 100)
+                pitch_str = f"+{pitch_percent}%" if pitch_percent >= 0 else f"{pitch_percent}%"
+                input_text = f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
+            
             response = await client.post(
                 f"{self.base_url}/v1/audio/speech",
                 json={
                     "model": "tts-1",
-                    "input": text,
+                    "input": input_text,
                     "voice": self.voice,
                     "response_format": "mp3",
                     "speed": self._rate,
@@ -790,6 +799,10 @@ class VoiceBot:
         # Live agent takeover flag
         self.takeover_active: bool = False
 
+        # Hangup control - LLM can request to end the call
+        self.should_hangup: bool = False
+        self.on_hangup: Optional[Callable[[], None]] = None
+
         log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
 
     def _default_prompt(self) -> str:
@@ -866,6 +879,34 @@ class VoiceBot:
         ]
         text_lower = text.lower()
         return any(keyword in text_lower for keyword in purpose_keywords)
+
+    def _should_hangup_call(self, bot_response: str) -> bool:
+        """Check if the bot response indicates the call should end."""
+        hangup_patterns = [
+            "[hangup]",
+            "[end_call]",
+            "[disconnect]",
+            "<hangup>",
+            "<end_call>",
+            "goodbye",
+            "have a great day",
+            "have a good day", 
+            "take care",
+            "talk to you later",
+            "thanks for your time",
+            "thank you for your time",
+            "i'll let you go",
+            "i will let you go",
+        ]
+        response_lower = bot_response.lower()
+        return any(pattern in response_lower for pattern in hangup_patterns)
+
+    def request_hangup(self):
+        """Request to hang up the call. Can be called by LLM or externally."""
+        log.info(f"Bot {self.bot_id}: Hangup requested")
+        self.should_hangup = True
+        if self.on_hangup:
+            self.on_hangup()
 
     async def _send_application_link(self):
         """Send application link via SMS if not already sent."""
