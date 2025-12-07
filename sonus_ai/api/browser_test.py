@@ -817,276 +817,411 @@ def get_voice_call_html(
     agent_id: int, agent_name: str, ws_url: str, agent_data: Dict[str, Any]
 ) -> str:
     """
-    Generate HTML for voice call mode - real conversation with microphone.
+    Generate HTML for voice call mode - ringai.us style with bar visualizer.
     Uses Web Speech API for speech recognition.
-    Features a particle orb audio visualizer that ripples when speaking.
-    Includes voice settings panel that saves to database.
+    Features a colorful bar visualizer that responds to audio.
     """
-    # Get current agent settings
+    # Get current agent settings (not used in new UI but kept for compatibility)
     current_voice = agent_data.get("voice_model", "en-US-AvaNeural")
     current_speed = agent_data.get("speed", 1.0)
     current_pitch = agent_data.get("pitch", 1.0)
     current_temp = agent_data.get("temperature", 0.7)
 
+
     return f'''
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Voice Call - {agent_name}</title>
+    <title>Talk to {agent_name} - Sonus AI</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        
+        :root {{
+            --gradient-start: #00E5FF;
+            --gradient-mid: #7C4DFF;
+            --gradient-end: #FF4081;
+            --bg-dark: #0a0a0f;
+            --bg-card: #12121a;
+            --text-primary: #ffffff;
+            --text-secondary: rgba(255, 255, 255, 0.7);
+            --text-muted: rgba(255, 255, 255, 0.5);
+        }}
+        
         body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-            background: linear-gradient(135deg, #0a0a0f 0%, #1a1a2e 50%, #0f0f1a 100%);
-            color: #fff; min-height: 100vh;
-            display: flex; align-items: center; justify-content: center; padding: 20px;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-dark);
+            color: var(--text-primary);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 2rem;
             overflow-x: hidden;
         }}
-        .main-container {{
-            display: flex;
-            gap: 20px;
-            align-items: flex-start;
-            justify-content: center;
-            flex-wrap: wrap;
-        }}
-        .container {{
-            width: 100%; max-width: 450px;
-            background: rgba(20, 20, 35, 0.95); backdrop-filter: blur(20px);
-            border-radius: 30px; padding: 40px 30px;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5), 0 0 100px rgba(102, 126, 234, 0.1);
-            text-align: center;
-            border: 1px solid rgba(255,255,255,0.05);
-        }}
-        .settings-panel {{
-            width: 280px;
-            background: rgba(20, 20, 35, 0.95); backdrop-filter: blur(20px);
-            border-radius: 20px; padding: 25px;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-            border: 1px solid rgba(255,255,255,0.05);
-        }}
-        .settings-panel h3 {{
-            font-size: 16px; font-weight: 600; margin-bottom: 20px;
-            color: rgba(255,255,255,0.9);
-            display: flex; align-items: center; gap: 8px;
-        }}
-        .setting-group {{
-            margin-bottom: 18px;
-        }}
-        .setting-group label {{
-            display: block; font-size: 12px; color: rgba(255,255,255,0.6);
-            margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px;
-        }}
-        .setting-group select, .setting-group input[type="range"] {{
-            width: 100%; padding: 10px 12px;
-            background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.1);
-            border-radius: 10px; color: #fff; font-size: 14px;
-            outline: none; cursor: pointer;
-        }}
-        .setting-group select:focus {{
-            border-color: rgba(102, 126, 234, 0.5);
-        }}
-        .setting-group select option {{
-            background: #1a1a2e; color: #fff;
-        }}
-        .slider-container {{
-            display: flex; align-items: center; gap: 10px;
-        }}
-        .slider-container input[type="range"] {{
-            flex: 1; -webkit-appearance: none; height: 6px;
-            background: rgba(255,255,255,0.1); border-radius: 3px; border: none; padding: 0;
-        }}
-        .slider-container input[type="range"]::-webkit-slider-thumb {{
-            -webkit-appearance: none; width: 18px; height: 18px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border-radius: 50%; cursor: pointer;
-            box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-        }}
-        .slider-value {{
-            min-width: 40px; text-align: right; font-size: 14px;
-            color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums;
-        }}
-        .save-btn {{
-            width: 100%; padding: 12px; margin-top: 10px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            border: none; border-radius: 12px; color: white;
-            font-size: 14px; font-weight: 600; cursor: pointer;
-            transition: all 0.3s; box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
-        }}
-        .save-btn:hover {{
-            transform: translateY(-2px); box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
-        }}
-        .save-btn:disabled {{
-            opacity: 0.5; cursor: not-allowed; transform: none;
-        }}
-        .save-status {{
-            font-size: 12px; color: #34c759; margin-top: 8px; text-align: center;
-            opacity: 0; transition: opacity 0.3s;
-        }}
-        .save-status.show {{ opacity: 1; }}
         
-        /* Particle Orb Visualizer */
-        .orb-container {{
-            width: 280px; height: 280px;
-            margin: 0 auto 25px;
-            position: relative;
-            display: flex; align-items: center; justify-content: center;
-        }}
-        #orbCanvas {{
-            position: absolute;
+        /* Gradient Background */
+        .gradient-bg {{
+            position: fixed;
             top: 0; left: 0;
             width: 100%; height: 100%;
+            z-index: -1;
+            overflow: hidden;
         }}
-        .orb-glow {{
+        
+        .gradient-bg::before {{
+            content: '';
             position: absolute;
-            width: 160px; height: 160px;
+            top: -50%; left: -50%;
+            width: 200%; height: 200%;
+            background: radial-gradient(circle at 30% 30%, rgba(0, 229, 255, 0.08) 0%, transparent 50%),
+                        radial-gradient(circle at 70% 70%, rgba(124, 77, 255, 0.08) 0%, transparent 50%),
+                        radial-gradient(circle at 50% 50%, rgba(255, 64, 129, 0.05) 0%, transparent 50%);
+            animation: gradientMove 20s ease-in-out infinite;
+        }}
+        
+        @keyframes gradientMove {{
+            0%, 100% {{ transform: translate(0, 0) rotate(0deg); }}
+            33% {{ transform: translate(30px, -30px) rotate(120deg); }}
+            66% {{ transform: translate(-20px, 20px) rotate(240deg); }}
+        }}
+        
+        .container {{
+            text-align: center;
+            max-width: 700px;
+            width: 100%;
+        }}
+        
+        .agent-badge {{
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 0.5rem 1rem;
+            background: rgba(124, 77, 255, 0.15);
+            border: 1px solid rgba(124, 77, 255, 0.3);
+            border-radius: 50px;
+            font-size: 0.85rem;
+            color: #a78bfa;
+            margin-bottom: 1.5rem;
+        }}
+        
+        .agent-badge .dot {{
+            width: 8px; height: 8px;
+            background: #22c55e;
             border-radius: 50%;
-            background: radial-gradient(circle, rgba(220, 225, 235, 0.4) 0%, rgba(180, 190, 210, 0.2) 40%, transparent 70%);
-            filter: blur(25px);
-            transition: all 0.3s;
+            animation: pulse 2s infinite;
         }}
-        .orb-glow.speaking {{
+        
+        @keyframes pulse {{
+            0%, 100% {{ opacity: 1; }}
+            50% {{ opacity: 0.5; }}
+        }}
+        
+        h1 {{
+            font-size: clamp(2rem, 5vw, 3rem);
+            font-weight: 700;
+            margin-bottom: 0.5rem;
+        }}
+        
+        h1 .gradient-text {{
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid), var(--gradient-end));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }}
+        
+        .subtitle {{
+            color: var(--text-secondary);
+            font-size: 1.1rem;
+            margin-bottom: 2rem;
+        }}
+        
+        /* Try Me Button - Idle State */
+        .try-me-section {{
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }}
+        
+        .try-me-section.hidden {{ display: none; }}
+        
+        .try-me-container {{
+            position: relative;
+            margin-bottom: 2rem;
+        }}
+        
+        .ripple {{
+            position: absolute;
             width: 200px; height: 200px;
-            background: radial-gradient(circle, rgba(255, 255, 255, 0.6) 0%, rgba(200, 210, 230, 0.4) 40%, transparent 70%);
-            animation: glowPulse 0.5s ease-in-out infinite;
-        }}
-        .orb-glow.listening {{
-            background: radial-gradient(circle, rgba(220, 230, 245, 0.4) 0%, rgba(180, 200, 220, 0.2) 40%, transparent 70%);
-            animation: glowPulse 1.5s ease-in-out infinite;
-        }}
-        @keyframes glowPulse {{
-            0%, 100% {{ opacity: 1; transform: scale(1); }}
-            50% {{ opacity: 0.7; transform: scale(1.1); }}
+            border-radius: 50%;
+            border: 1px solid rgba(124, 77, 255, 0.3);
+            animation: rippleEffect 3s infinite;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
         }}
         
-        .agent-name {{ font-size: 24px; font-weight: 600; margin-bottom: 5px; }}
-        .call-status {{ color: rgba(255,255,255,0.6); font-size: 14px; margin-bottom: 25px; }}
-        .call-status.active {{ color: #34c759; }}
-        .transcript-box {{
-            background: rgba(0,0,0,0.4); border-radius: 16px; padding: 20px;
-            min-height: 120px; max-height: 200px; overflow-y: auto;
-            margin-bottom: 25px; text-align: left;
-            border: 1px solid rgba(255,255,255,0.05);
+        .ripple:nth-child(2) {{ animation-delay: 1s; }}
+        .ripple:nth-child(3) {{ animation-delay: 2s; }}
+        
+        @keyframes rippleEffect {{
+            0% {{ transform: translate(-50%, -50%) scale(1); opacity: 0.5; }}
+            100% {{ transform: translate(-50%, -50%) scale(2); opacity: 0; }}
         }}
-        .transcript {{ margin-bottom: 12px; padding: 10px 14px; border-radius: 12px; font-size: 14px; }}
-        .transcript.user {{ background: rgba(52, 199, 89, 0.2); margin-left: 20%; }}
-        .transcript.bot {{ background: rgba(102, 126, 234, 0.2); margin-right: 20%; }}
-        .transcript .label {{ font-size: 10px; color: rgba(255,255,255,0.5); margin-bottom: 4px; text-transform: uppercase; }}
-        .live-transcript {{ 
-            color: rgba(255,255,255,0.5); font-style: italic; padding: 10px;
-            border: 1px dashed rgba(255,255,255,0.2); border-radius: 8px; margin-top: 10px;
+        
+        .try-me-btn {{
+            position: relative;
+            width: 180px; height: 180px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.1), rgba(124, 77, 255, 0.1));
+            border: 2px solid rgba(124, 77, 255, 0.3);
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            transition: all 0.3s ease;
+            z-index: 1;
         }}
-        .call-btn {{
-            width: 70px; height: 70px; border-radius: 50%; border: none;
-            font-size: 28px; cursor: pointer; transition: all 0.3s;
-            display: inline-flex; align-items: center; justify-content: center;
-            margin: 0 12px;
+        
+        .try-me-btn::before {{
+            content: '';
+            position: absolute;
+            inset: -2px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid), var(--gradient-end));
+            z-index: -1;
+            opacity: 0;
+            transition: opacity 0.3s;
         }}
-        .call-btn.start {{
-            background: linear-gradient(135deg, #34c759 0%, #248a3d 100%);
-            box-shadow: 0 8px 25px rgba(52, 199, 89, 0.4);
+        
+        .try-me-btn:hover::before {{ opacity: 1; }}
+        
+        .try-me-btn:hover {{
+            transform: scale(1.05);
+            box-shadow: 0 0 60px rgba(124, 77, 255, 0.4);
         }}
-        .call-btn.start:hover {{ transform: scale(1.1); box-shadow: 0 12px 35px rgba(52, 199, 89, 0.5); }}
-        .call-btn.end {{
-            background: linear-gradient(135deg, #ff3b30 0%, #d70015 100%);
+        
+        .try-me-btn svg {{
+            width: 50px; height: 50px;
+            fill: white;
+        }}
+        
+        .try-me-btn .text {{
+            font-size: 1.1rem;
+            font-weight: 600;
+            color: white;
+        }}
+        
+        .try-me-btn .subtext {{
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }}
+        
+        /* Voice Interface - Active State */
+        .voice-interface {{
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+        }}
+        
+        .voice-interface.active {{
+            display: flex;
+            animation: fadeIn 0.3s ease;
+        }}
+        
+        @keyframes fadeIn {{
+            from {{ opacity: 0; transform: translateY(20px); }}
+            to {{ opacity: 1; transform: translateY(0); }}
+        }}
+        
+        /* Visualizer */
+        .visualizer-wrapper {{
+            width: 100%;
+            padding: 2rem 0;
+        }}
+        
+        .visualizer-wrapper svg {{
+            width: 100%;
+            max-width: 500px;
+            height: 150px;
+            display: block;
+            margin: 0 auto;
+        }}
+        
+        .bar, .bar-overlay {{
+            transform-origin: 50% 50%;
+            transition: transform 0.05s linear;
+            transform: scaleY(0.1);
+        }}
+        
+        .call-status {{
+            font-size: 1rem;
+            color: var(--text-secondary);
+            margin: 1rem 0;
+            min-height: 24px;
+        }}
+        
+        .call-status.speaking {{ color: #7C4DFF; }}
+        .call-status.listening {{ color: #22c55e; }}
+        
+        /* Transcript */
+        .transcript-area {{
+            width: 100%;
+            max-width: 500px;
+            max-height: 200px;
+            overflow-y: auto;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 12px;
+            padding: 1rem;
+            margin: 1rem 0;
+            text-align: left;
+        }}
+        
+        .transcript-msg {{
+            padding: 0.75rem;
+            margin-bottom: 0.5rem;
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }}
+        
+        .transcript-msg.bot {{
+            background: rgba(124, 77, 255, 0.2);
+            margin-right: 20%;
+        }}
+        
+        .transcript-msg.user {{
+            background: rgba(0, 229, 255, 0.2);
+            margin-left: 20%;
+        }}
+        
+        .transcript-label {{
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            margin-bottom: 4px;
+        }}
+        
+        /* End Call Button */
+        .end-call-btn {{
+            width: 70px; height: 70px;
+            border-radius: 50%;
+            border: none;
+            background: linear-gradient(135deg, #ff3b30, #d70015);
             box-shadow: 0 8px 25px rgba(255, 59, 48, 0.4);
+            cursor: pointer;
+            font-size: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s;
+            margin-top: 1rem;
         }}
-        .call-btn.end:hover {{ transform: scale(1.1); box-shadow: 0 12px 35px rgba(255, 59, 48, 0.5); }}
-        .call-btn:disabled {{ opacity: 0.4; cursor: not-allowed; transform: none; box-shadow: none; }}
-        .call-timer {{ font-size: 18px; color: rgba(255,255,255,0.8); margin-top: 20px; font-variant-numeric: tabular-nums; }}
-        .mic-indicator {{
-            display: inline-block; width: 12px; height: 12px; border-radius: 50%;
-            background: #8e8e93; margin-right: 8px; vertical-align: middle;
-        }}
-        .mic-indicator.active {{ background: #ff9500; animation: pulse 1s infinite; }}
-        @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.5; }} }}
-        .error-msg {{ color: #ff3b30; font-size: 12px; margin-top: 10px; }}
-        .controls {{ display: flex; justify-content: center; gap: 20px; }}
         
-        @media (max-width: 800px) {{
-            .main-container {{ flex-direction: column; align-items: center; }}
-            .settings-panel {{ width: 100%; max-width: 450px; }}
+        .end-call-btn:hover {{
+            transform: scale(1.1);
+            box-shadow: 0 12px 35px rgba(255, 59, 48, 0.5);
+        }}
+        
+        .error-msg {{
+            color: #ff3b30;
+            font-size: 0.9rem;
+            margin-top: 1rem;
+        }}
+        
+        /* Call Timer */
+        .call-timer {{
+            font-size: 1.2rem;
+            color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
+            margin-top: 0.5rem;
+        }}
+        
+        @media (max-width: 600px) {{
+            .container {{ padding: 0 1rem; }}
+            .try-me-btn {{ width: 150px; height: 150px; }}
+            .try-me-btn svg {{ width: 40px; height: 40px; }}
         }}
     </style>
 </head>
 <body>
-    <div class="main-container">
-        <div class="container">
-            <div class="orb-container">
-                <div class="orb-glow" id="orbGlow"></div>
-                <canvas id="orbCanvas" width="280" height="280"></canvas>
-            </div>
-            <div class="agent-name">{agent_name}</div>
-            <div class="call-status" id="callStatus">Ready to call</div>
-            
-            <div class="transcript-box" id="transcriptBox">
-                <div style="color: rgba(255,255,255,0.4); text-align: center;">
-                    Click the green button to start the call
-                </div>
-            </div>
-            
-            <div class="controls">
-                <button class="call-btn start" id="startBtn" title="Start Call">&#x1F4DE;</button>
-                <button class="call-btn end" id="endBtn" title="End Call" disabled>&#x1F4F5;</button>
-            </div>
-            
-            <div class="call-timer" id="callTimer" style="display: none;">00:00</div>
-            <div class="error-msg" id="errorMsg"></div>
+    <div class="gradient-bg"></div>
+    
+    <div class="container">
+        <div class="agent-badge">
+            <span class="dot"></span>
+            Agent Ready
         </div>
         
-        <div class="settings-panel">
-            <h3>&#x2699;&#xFE0F; Voice Settings</h3>
-            
-            <div class="setting-group">
-                <label>Voice</label>
-                <select id="voiceSelect">
-                    <option value="en-US-AvaNeural" {"selected" if current_voice == "en-US-AvaNeural" else ""}>Ava (Female) - BEST for Sales</option>
-                    <option value="en-US-AndrewNeural" {"selected" if current_voice == "en-US-AndrewNeural" else ""}>Andrew (Male) - BEST for Sales</option>
-                    <option value="en-US-EmmaNeural" {"selected" if current_voice == "en-US-EmmaNeural" else ""}>Emma (Female) - Warm & Friendly</option>
-                    <option value="en-US-BrianNeural" {"selected" if current_voice == "en-US-BrianNeural" else ""}>Brian (Male) - Professional</option>
-                    <option value="en-US-JennyNeural" {"selected" if current_voice == "en-US-JennyNeural" else ""}>Jenny (Female) - Clear & Natural</option>
-                    <option value="en-US-GuyNeural" {"selected" if current_voice == "en-US-GuyNeural" else ""}>Guy (Male) - Confident</option>
-                    <option value="en-US-AriaNeural" {"selected" if current_voice == "en-US-AriaNeural" else ""}>Aria (Female)</option>
-                    <option value="en-US-AnaNeural" {"selected" if current_voice == "en-US-AnaNeural" else ""}>Ana (Female) - Young</option>
-                    <option value="en-US-ChristopherNeural" {"selected" if current_voice == "en-US-ChristopherNeural" else ""}>Christopher (Male)</option>
-                    <option value="en-US-EricNeural" {"selected" if current_voice == "en-US-EricNeural" else ""}>Eric (Male) - Deep</option>
-                    <option value="en-US-MichelleNeural" {"selected" if current_voice == "en-US-MichelleNeural" else ""}>Michelle (Female)</option>
-                    <option value="en-US-RogerNeural" {"selected" if current_voice == "en-US-RogerNeural" else ""}>Roger (Male) - Warm</option>
-                    <option value="en-US-SteffanNeural" {"selected" if current_voice == "en-US-SteffanNeural" else ""}>Steffan (Male) - Young</option>
-                    <option value="en-US-AvaMultilingualNeural" {"selected" if current_voice == "en-US-AvaMultilingualNeural" else ""}>Ava Multilingual (Female)</option>
-                    <option value="en-US-AndrewMultilingualNeural" {"selected" if current_voice == "en-US-AndrewMultilingualNeural" else ""}>Andrew Multilingual (Male)</option>
-                    <option value="en-US-EmmaMultilingualNeural" {"selected" if current_voice == "en-US-EmmaMultilingualNeural" else ""}>Emma Multilingual (Female)</option>
-                    <option value="en-US-BrianMultilingualNeural" {"selected" if current_voice == "en-US-BrianMultilingualNeural" else ""}>Brian Multilingual (Male)</option>
-                </select>
+        <h1>Talk to <span class="gradient-text">{agent_name}</span></h1>
+        <p class="subtitle">Click the button to start a voice conversation</p>
+        
+        <!-- Idle State: Try Me Button -->
+        <div class="try-me-section" id="tryMeSection">
+            <div class="try-me-container">
+                <div class="ripple"></div>
+                <div class="ripple"></div>
+                <div class="ripple"></div>
+                <button class="try-me-btn" id="tryMeBtn">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/>
+                    </svg>
+                    <span class="text">Try Me</span>
+                    <span class="subtext">Click to talk</span>
+                </button>
+            </div>
+        </div>
+        
+        <!-- Active State: Voice Interface -->
+        <div class="voice-interface" id="voiceInterface">
+            <div class="visualizer-wrapper">
+                <svg viewBox="0 0 160 100" fill="none">
+                    <g id="visualizer-container">
+                        <rect id="bar-0" class="bar" x="3" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
+                        <rect id="bar-1" class="bar" x="15" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
+                        <rect id="bar-2" class="bar" x="27" y="0" width="8" height="100" rx="4" fill="#00B8D4" />
+                        <rect id="bar-3" class="bar" x="39" y="0" width="8" height="100" rx="4" fill="#2979FF" />
+                        <rect id="bar-4" class="bar" x="51" y="0" width="8" height="100" rx="4" fill="#448AFF" />
+                        <rect id="bar-5" class="bar" x="63" y="0" width="8" height="100" rx="4" fill="#7C4DFF" />
+                        <rect id="bar-6" class="bar" x="75" y="0" width="8" height="100" rx="4" fill="#E040FB" />
+                        <rect id="bar-7" class="bar" x="87" y="0" width="8" height="100" rx="4" fill="#FF4081" />
+                        <rect id="bar-8" class="bar" x="99" y="0" width="8" height="100" rx="4" fill="#FF5252" />
+                        <rect id="bar-9" class="bar" x="111" y="0" width="8" height="100" rx="4" fill="#FF6E40" />
+                        <rect id="bar-10" class="bar" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
+                        <rect id="bar-11" class="bar" x="135" y="0" width="8" height="100" rx="4" fill="#FFC107" />
+                        <rect id="bar-12" class="bar" x="147" y="0" width="8" height="100" rx="4" fill="#FFD740" />
+                        <!-- Overlay bars for depth -->
+                        <rect id="bar-0-o" class="bar-overlay" x="3" y="0" width="8" height="100" rx="4" fill="#008C9E" />
+                        <rect id="bar-1-o" class="bar-overlay" x="15" y="0" width="8" height="100" rx="4" fill="#008C9E" />
+                        <rect id="bar-2-o" class="bar-overlay" x="27" y="0" width="8" height="100" rx="4" fill="#005C6B" />
+                        <rect id="bar-3-o" class="bar-overlay" x="39" y="0" width="8" height="100" rx="4" fill="#003E99" />
+                        <rect id="bar-4-o" class="bar-overlay" x="51" y="0" width="8" height="100" rx="4" fill="#1E40FF" />
+                        <rect id="bar-5-o" class="bar-overlay" x="63" y="0" width="8" height="100" rx="4" fill="#4800CC" />
+                        <rect id="bar-6-o" class="bar-overlay" x="75" y="0" width="8" height="100" rx="4" fill="#A000C8" />
+                        <rect id="bar-7-o" class="bar-overlay" x="87" y="0" width="8" height="100" rx="4" fill="#C20042" />
+                        <rect id="bar-8-o" class="bar-overlay" x="99" y="0" width="8" height="100" rx="4" fill="#CC002C" />
+                        <rect id="bar-9-o" class="bar-overlay" x="111" y="0" width="8" height="100" rx="4" fill="#CC3000" />
+                        <rect id="bar-10-o" class="bar-overlay" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
+                        <rect id="bar-11-o" class="bar-overlay" x="135" y="0" width="8" height="100" rx="4" fill="#CC9000" />
+                        <rect id="bar-12-o" class="bar-overlay" x="147" y="0" width="8" height="100" rx="4" fill="#CC9D00" />
+                    </g>
+                </svg>
             </div>
             
-            <div class="setting-group">
-                <label>Speed</label>
-                <div class="slider-container">
-                    <input type="range" id="speedSlider" min="0.5" max="2.0" step="0.1" value="{current_speed}">
-                    <span class="slider-value" id="speedValue">{current_speed}x</span>
-                </div>
-            </div>
+            <div class="call-status" id="callStatus">Connecting...</div>
+            <div class="call-timer" id="callTimer">00:00</div>
             
-            <div class="setting-group">
-                <label>Pitch</label>
-                <div class="slider-container">
-                    <input type="range" id="pitchSlider" min="0.5" max="2.0" step="0.1" value="{current_pitch}">
-                    <span class="slider-value" id="pitchValue">{current_pitch}x</span>
-                </div>
-            </div>
+            <div class="transcript-area" id="transcript"></div>
             
-            <div class="setting-group">
-                <label>Temperature</label>
-                <div class="slider-container">
-                    <input type="range" id="tempSlider" min="0.0" max="1.0" step="0.05" value="{current_temp}">
-                    <span class="slider-value" id="tempValue">{current_temp}</span>
-                </div>
-            </div>
+            <button class="end-call-btn" id="endCallBtn">📵</button>
             
-            <button class="save-btn" id="saveBtn">Save Settings</button>
-            <div class="save-status" id="saveStatus">Settings saved!</div>
+            <div class="error-msg" id="errorMsg"></div>
         </div>
     </div>
     
@@ -1094,192 +1229,116 @@ def get_voice_call_html(
     
     <script>
         const WS_URL = "{ws_url}";
-        const AGENT_ID = {agent_id};
+        const AGENT_NAME = "{agent_name}";
+        const NUM_BARS = 13;
+        const CENTER_INDEX = 6;
+        
+        // Elements
+        const tryMeBtn = document.getElementById('tryMeBtn');
+        const tryMeSection = document.getElementById('tryMeSection');
+        const voiceInterface = document.getElementById('voiceInterface');
+        const callStatus = document.getElementById('callStatus');
+        const callTimer = document.getElementById('callTimer');
+        const transcript = document.getElementById('transcript');
+        const endCallBtn = document.getElementById('endCallBtn');
+        const errorMsg = document.getElementById('errorMsg');
+        const audio = document.getElementById('audioElement');
+        
+        // State
         let ws = null;
         let isInCall = false;
         let recognition = null;
         let audioQueue = [];
-        let isPlayingAudio = false;
+        let isPlaying = false;
+        let isSpeaking = false;
         let callStartTime = null;
         let timerInterval = null;
-        let isAgentSpeaking = false;
         
-        // Particle Orb Visualizer
-        const canvas = document.getElementById('orbCanvas');
-        const ctx = canvas.getContext('2d');
-        const orbGlow = document.getElementById('orbGlow');
-        const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
-        const baseRadius = 85;
-        const numParticles = 1200;
-        let particles = [];
-        let animationId = null;
-        let speakingIntensity = 0;
-        let targetIntensity = 0;
+        // Visualizer
+        const barElements = [];
+        const overlayElements = [];
+        let audioContext = null;
+        let analyser = null;
+        let visualizerRunning = false;
+        let rippleStateStartTime = Date.now();
+        let currentPeakDistance = 0;
         
-        // Initialize particles on sphere surface
-        function initParticles() {{
-            particles = [];
-            for (let i = 0; i < numParticles; i++) {{
-                // Use fibonacci sphere for even distribution
-                const phi = Math.acos(1 - 2 * (i + 0.5) / numParticles);
-                const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-                
-                particles.push({{
-                    phi: phi,
-                    theta: theta,
-                    baseX: Math.sin(phi) * Math.cos(theta),
-                    baseY: Math.sin(phi) * Math.sin(theta),
-                    baseZ: Math.cos(phi),
-                    offset: Math.random() * Math.PI * 2,
-                    speed: 0.5 + Math.random() * 0.5,
-                    size: 1 + Math.random() * 1.5
-                }});
-            }}
+        // Setup bar elements
+        for (let i = 0; i < NUM_BARS; i++) {{
+            barElements.push(document.getElementById('bar-' + i));
+            overlayElements.push(document.getElementById('bar-' + i + '-o'));
         }}
         
-        // Render particles
-        let time = 0;
-        let rotationY = 0;
+        // Visualizer functions
+        function generateDampening(peakDist) {{
+            const dampening = [];
+            const PEAK_TAPER = [1.5, 0.95, 0.9, 0.8, 0.7, 0.5, 0.3];
+            const maxPeak = PEAK_TAPER[peakDist];
+            for (let dist = 0; dist <= CENTER_INDEX; dist++) {{
+                let value;
+                if (dist === peakDist) value = maxPeak;
+                else if (Math.abs(dist - peakDist) === 1) value = maxPeak * 0.6;
+                else if (Math.abs(dist - peakDist) === 2) value = maxPeak * 0.4;
+                else value = maxPeak * 0.2;
+                dampening[dist] = Math.max(0.1, value);
+            }}
+            return dampening;
+        }}
         
-        function renderOrb() {{
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            time += 0.016;
-            rotationY += 0.003;
+        function renderVisualizer() {{
+            if (!visualizerRunning) return;
+            requestAnimationFrame(renderVisualizer);
             
-            // Smooth intensity transition
-            speakingIntensity += (targetIntensity - speakingIntensity) * 0.1;
+            const now = Date.now();
+            if (now - rippleStateStartTime > 150) {{
+                currentPeakDistance = (currentPeakDistance + 1) % 7;
+                rippleStateStartTime = now;
+            }}
             
-            // Sort particles by z for depth
-            const sortedParticles = particles.map((p, i) => {{
-                // Rotate around Y axis
-                const cosR = Math.cos(rotationY);
-                const sinR = Math.sin(rotationY);
-                const rotX = p.baseX * cosR - p.baseZ * sinR;
-                const rotZ = p.baseX * sinR + p.baseZ * cosR;
-                
-                // Calculate ripple displacement
-                const wavePhase = p.phi * 3 + time * p.speed * 2 + p.offset;
-                const ripple = Math.sin(wavePhase) * speakingIntensity * 15;
-                const breathe = Math.sin(time * 0.5 + p.offset) * 2;
-                
-                const radius = baseRadius + ripple + breathe;
-                
-                return {{
-                    x: rotX * radius,
-                    y: p.baseY * radius,
-                    z: rotZ * radius,
-                    size: p.size,
-                    originalZ: rotZ
-                }};
-            }}).sort((a, b) => a.z - b.z);
+            const dampening = generateDampening(currentPeakDistance);
+            let avgVolume = 0;
             
-            // Draw particles
-            sortedParticles.forEach(p => {{
-                const screenX = centerX + p.x;
-                const screenY = centerY + p.y;
+            if (analyser) {{
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                analyser.getByteFrequencyData(dataArray);
+                avgVolume = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+            }}
+            
+            const baseScale = Math.max(0.1, (avgVolume / 255) * 2.5 + 0.1);
+            
+            for (let i = 0; i < NUM_BARS; i++) {{
+                const dist = Math.abs(i - CENTER_INDEX);
+                const scale = Math.min(1.0, baseScale * dampening[dist]);
+                const overlayScale = Math.max(0.12, scale * 0.5);
                 
-                // Depth-based size and opacity
-                const depthFactor = (p.z + baseRadius + 20) / (baseRadius * 2 + 40);
-                const size = p.size * (0.5 + depthFactor * 0.8);
-                const alpha = 0.3 + depthFactor * 0.7;
-                
-                // Color based on state and position - VIBRANT SHINY SILVER
-                let r, g, b;
-                const shimmer = Math.sin(time * 3 + p.originalZ * 5) * 0.15 + 0.85;
-                if (isAgentSpeaking) {{
-                    // Bright white silver with shimmer when speaking
-                    const colorPhase = (p.originalZ + 1) / 2;
-                    const brightness = 200 + colorPhase * 55;
-                    r = Math.floor(brightness * shimmer);
-                    g = Math.floor((brightness - 10) * shimmer);
-                    b = Math.floor(brightness * shimmer);
-                }} else if (isInCall) {{
-                    // Cool silver with slight blue tint when listening
-                    const brightness = 180 + depthFactor * 60;
-                    r = Math.floor((brightness - 15) * shimmer);
-                    g = Math.floor((brightness - 5) * shimmer);
-                    b = Math.floor(brightness * shimmer);
-                }} else {{
-                    // Elegant silver idle
-                    const brightness = 160 + depthFactor * 80;
-                    r = Math.floor(brightness * shimmer);
-                    g = Math.floor((brightness + 5) * shimmer);
-                    b = Math.floor((brightness + 15) * shimmer);
+                if (barElements[i]) {{
+                    barElements[i].style.transform = 'scaleY(' + scale + ')';
+                    overlayElements[i].style.transform = 'scaleY(' + overlayScale + ')';
                 }}
-                
-                ctx.beginPath();
-                ctx.arc(screenX, screenY, size, 0, Math.PI * 2);
-                ctx.fillStyle = `rgba(${{r}}, ${{g}}, ${{b}}, ${{alpha}})`;
-                ctx.fill();
-            }});
+            }}
+        }}
+        
+        function connectAudioToVisualizer() {{
+            if (!audioContext) {{
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256;
+                analyser.smoothingTimeConstant = 0.8;
+            }}
             
-            animationId = requestAnimationFrame(renderOrb);
-        }}
-        
-        function setOrbState(state) {{
-            if (state === 'speaking') {{
-                targetIntensity = 1;
-                orbGlow.className = 'orb-glow speaking';
-            }} else if (state === 'listening') {{
-                targetIntensity = 0.2;
-                orbGlow.className = 'orb-glow listening';
-            }} else {{
-                targetIntensity = 0;
-                orbGlow.className = 'orb-glow';
+            if (!audio._visualizerConnected) {{
+                try {{
+                    const source = audioContext.createMediaElementSource(audio);
+                    source.connect(analyser);
+                    analyser.connect(audioContext.destination);
+                    audio._visualizerConnected = true;
+                }} catch (e) {{ console.log('Audio connection:', e.message); }}
             }}
+            
+            if (audioContext.state === 'suspended') audioContext.resume();
         }}
         
-        // Initialize and start animation
-        initParticles();
-        renderOrb();
-        
-        const callStatus = document.getElementById('callStatus');
-        const transcriptBox = document.getElementById('transcriptBox');
-        const startBtn = document.getElementById('startBtn');
-        const endBtn = document.getElementById('endBtn');
-        const callTimer = document.getElementById('callTimer');
-        const errorMsg = document.getElementById('errorMsg');
-        const audioElement = document.getElementById('audioElement');
-        
-        // Check for speech recognition support
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SpeechRecognition) {{
-            errorMsg.textContent = 'Speech recognition not supported. Please use Chrome.';
-            startBtn.disabled = true;
-        }}
-        
-        function updateStatus(status, isActive = false) {{
-            callStatus.textContent = status;
-            callStatus.className = 'call-status' + (isActive ? ' active' : '');
-        }}
-        
-        function addTranscript(text, speaker, isLive = false) {{
-            if (isLive) {{
-                let liveEl = transcriptBox.querySelector('.live-transcript');
-                if (!liveEl) {{
-                    liveEl = document.createElement('div');
-                    liveEl.className = 'live-transcript';
-                    transcriptBox.appendChild(liveEl);
-                }}
-                liveEl.innerHTML = '<span class="mic-indicator active"></span>' + text;
-            }} else {{
-                // Remove live transcript
-                const liveEl = transcriptBox.querySelector('.live-transcript');
-                if (liveEl) liveEl.remove();
-                
-                // Remove placeholder
-                const placeholder = transcriptBox.querySelector('div[style*="text-align: center"]');
-                if (placeholder) placeholder.remove();
-                
-                const div = document.createElement('div');
-                div.className = 'transcript ' + speaker;
-                div.innerHTML = '<div class="label">' + (speaker === 'bot' ? '{agent_name}' : 'You') + '</div>' + text;
-                transcriptBox.appendChild(div);
-                transcriptBox.scrollTop = transcriptBox.scrollHeight;
-            }}
-        }}
-        
+        // Timer
         function formatTime(seconds) {{
             const mins = Math.floor(seconds / 60).toString().padStart(2, '0');
             const secs = (seconds % 60).toString().padStart(2, '0');
@@ -1288,7 +1347,6 @@ def get_voice_call_html(
         
         function startTimer() {{
             callStartTime = Date.now();
-            callTimer.style.display = 'block';
             timerInterval = setInterval(() => {{
                 const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
                 callTimer.textContent = formatTime(elapsed);
@@ -1297,261 +1355,192 @@ def get_voice_call_html(
         
         function stopTimer() {{
             if (timerInterval) clearInterval(timerInterval);
-            callTimer.style.display = 'none';
+            callTimer.textContent = '00:00';
         }}
         
-        function playAudio(audioData) {{
-            audioQueue.push(audioData);
-            if (!isPlayingAudio) playNextAudio();
-        }}
-        
-        function playNextAudio() {{
-            if (audioQueue.length === 0) {{
-                isPlayingAudio = false;
-                isAgentSpeaking = false;
-                setOrbState('listening');
-                updateStatus('Listening...', true);
-                // Resume speech recognition after agent finishes speaking
-                if (isInCall && recognition) {{
-                    try {{ recognition.start(); }} catch(e) {{}}
-                }}
-                return;
-            }}
-            isPlayingAudio = true;
-            isAgentSpeaking = true;
-            setOrbState('speaking');
-            updateStatus('Speaking...', true);
-            
-            // Pause speech recognition while agent speaks
-            if (recognition) {{
-                try {{ recognition.stop(); }} catch(e) {{}}
-            }}
-            
-            const audioData = audioQueue.shift();
-            try {{
-                const audioBlob = new Blob([Uint8Array.from(atob(audioData), c => c.charCodeAt(0))], {{ type: 'audio/mp3' }});
-                audioElement.src = URL.createObjectURL(audioBlob);
-                audioElement.play().catch(err => {{ console.error('Audio play error:', err); playNextAudio(); }});
-            }} catch(e) {{
-                console.error('Audio decode error:', e);
-                playNextAudio();
-            }}
-        }}
-        
-        audioElement.onended = () => playNextAudio();
-        
-        function initSpeechRecognition() {{
-            recognition = new SpeechRecognition();
-            recognition.continuous = true;
-            recognition.interimResults = true;
-            recognition.lang = 'en-US';
-            
-            recognition.onresult = (event) => {{
-                if (isAgentSpeaking) return; // Ignore while agent is speaking
-                
-                let finalTranscript = '';
-                let interimTranscript = '';
-                
-                for (let i = event.resultIndex; i < event.results.length; i++) {{
-                    const transcript = event.results[i][0].transcript;
-                    if (event.results[i].isFinal) {{
-                        finalTranscript += transcript;
-                    }} else {{
-                        interimTranscript += transcript;
-                    }}
-                }}
-                
-                if (interimTranscript) {{
-                    addTranscript(interimTranscript, 'user', true);
-                }}
-                
-                if (finalTranscript) {{
-                    addTranscript(finalTranscript, 'user', false);
-                    // Send to server
-                    if (ws && ws.readyState === WebSocket.OPEN) {{
-                        ws.send(JSON.stringify({{ type: 'text', text: finalTranscript }}));
-                    }}
-                }}
-            }};
-            
-            recognition.onerror = (event) => {{
-                console.error('Speech recognition error:', event.error);
-                if (event.error === 'not-allowed') {{
-                    errorMsg.textContent = 'Microphone access denied. Please allow microphone access.';
-                }}
-            }};
-            
-            recognition.onend = () => {{
-                // Restart if still in call and not agent speaking
-                if (isInCall && !isAgentSpeaking) {{
-                    try {{ recognition.start(); }} catch(e) {{}}
-                }}
-            }};
-        }}
-        
+        // WebSocket
         function connect() {{
             ws = new WebSocket(WS_URL);
             
             ws.onopen = () => {{
                 console.log('WebSocket connected');
-                startBtn.disabled = false;
+                ws.send(JSON.stringify({{ type: 'start' }}));
             }};
             
-            ws.onmessage = (event) => {{
-                const msg = JSON.parse(event.data);
-                switch(msg.type) {{
-                    case 'status':
-                        if (msg.status === 'ready') startBtn.disabled = false;
-                        break;
-                    case 'audio':
-                        playAudio(msg.data);
-                        break;
-                    case 'transcript':
-                        if (msg.is_final && msg.speaker === 'bot') {{
-                            addTranscript(msg.text, 'bot', false);
-                        }}
-                        break;
-                    case 'error':
-                        errorMsg.textContent = 'Error: ' + msg.message;
-                        break;
+            ws.onmessage = (e) => {{
+                const msg = JSON.parse(e.data);
+                if (msg.type === 'audio') playAudio(msg.data);
+                else if (msg.type === 'transcript' && msg.is_final) addMsg(msg.text, msg.speaker);
+                else if (msg.type === 'status') {{
+                    if (msg.status === 'speaking') {{
+                        callStatus.textContent = AGENT_NAME + ' is speaking...';
+                        callStatus.className = 'call-status speaking';
+                    }} else if (msg.status === 'listening') {{
+                        callStatus.textContent = 'Listening...';
+                        callStatus.className = 'call-status listening';
+                    }}
                 }}
             }};
             
             ws.onerror = () => {{
                 errorMsg.textContent = 'Connection error';
-                startBtn.disabled = true;
             }};
             
             ws.onclose = () => {{
-                if (isInCall) endCall();
-                setTimeout(connect, 3000);
+                if (isInCall) setTimeout(connect, 2000);
+            }};
+        }}
+        
+        function addMsg(text, who) {{
+            const div = document.createElement('div');
+            div.className = 'transcript-msg ' + who;
+            div.innerHTML = '<div class="transcript-label">' + (who === 'bot' ? AGENT_NAME : 'You') + '</div>' + text;
+            transcript.appendChild(div);
+            transcript.scrollTop = transcript.scrollHeight;
+        }}
+        
+        function playAudio(data) {{
+            audioQueue.push(data);
+            if (!isPlaying) nextAudio();
+        }}
+        
+        function nextAudio() {{
+            if (!audioQueue.length) {{
+                isPlaying = false;
+                isSpeaking = false;
+                callStatus.textContent = 'Listening...';
+                callStatus.className = 'call-status listening';
+                if (isInCall && recognition) try {{ recognition.start(); }} catch(e) {{}}
+                return;
+            }}
+            
+            isPlaying = true;
+            isSpeaking = true;
+            callStatus.textContent = AGENT_NAME + ' is speaking...';
+            callStatus.className = 'call-status speaking';
+            
+            const data = audioQueue.shift();
+            try {{
+                audio.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {{ type: 'audio/mp3' }}));
+                audio.play().catch(() => nextAudio());
+            }} catch(e) {{ nextAudio(); }}
+        }}
+        
+        audio.onended = nextAudio;
+        
+        // Speech Recognition
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        
+        function initSR() {{
+            if (!SR) {{
+                errorMsg.textContent = 'Speech recognition not supported. Please use Chrome.';
+                return;
+            }}
+            
+            recognition = new SR();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.lang = 'en-US';
+            
+            recognition.onresult = (e) => {{
+                let hasInterim = false;
+                let final = '';
+                
+                for (let i = e.resultIndex; i < e.results.length; i++) {{
+                    if (e.results[i].isFinal) final += e.results[i][0].transcript;
+                    else hasInterim = true;
+                }}
+                
+                // Interrupt if user speaks while bot is talking
+                if (hasInterim && isSpeaking) {{
+                    if (ws && ws.readyState === 1) ws.send(JSON.stringify({{ type: 'interrupt' }}));
+                    audio.pause();
+                    audio.currentTime = 0;
+                    audioQueue = [];
+                    isPlaying = false;
+                    isSpeaking = false;
+                    callStatus.textContent = 'Listening...';
+                    callStatus.className = 'call-status listening';
+                }}
+                
+                if (final && ws && ws.readyState === 1) {{
+                    addMsg(final, 'user');
+                    ws.send(JSON.stringify({{ type: 'text', text: final }}));
+                }}
+            }};
+            
+            recognition.onend = () => {{
+                if (isInCall) try {{ recognition.start(); }} catch(e) {{}}
+            }};
+            
+            recognition.onerror = (e) => {{
+                if (e.error === 'not-allowed') errorMsg.textContent = 'Microphone access denied';
             }};
         }}
         
         function startCall() {{
-            if (!SpeechRecognition) return;
-            
             isInCall = true;
-            startBtn.disabled = true;
-            endBtn.disabled = false;
+            transcript.innerHTML = '';
             errorMsg.textContent = '';
             
-            // Clear transcript box
-            transcriptBox.innerHTML = '';
+            initSR();
+            connectAudioToVisualizer();
             
-            // Start timer
+            visualizerRunning = true;
+            renderVisualizer();
+            
             startTimer();
+            connect();
             
-            // Initialize speech recognition
-            initSpeechRecognition();
-            
-            // Tell server to start
-            if (ws && ws.readyState === WebSocket.OPEN) {{
-                ws.send(JSON.stringify({{ type: 'start' }}));
-            }}
-            
-            // Start orb animation
-            setOrbState('listening');
-            updateStatus('Connecting...', true);
+            callStatus.textContent = 'Connecting...';
         }}
         
         function endCall() {{
             isInCall = false;
-            isAgentSpeaking = false;
-            startBtn.disabled = false;
-            endBtn.disabled = true;
+            isSpeaking = false;
+            visualizerRunning = false;
             
-            // Stop recognition
-            if (recognition) {{
-                try {{ recognition.stop(); }} catch(e) {{}}
-                recognition = null;
-            }}
+            if (recognition) try {{ recognition.stop(); }} catch(e) {{}}
+            recognition = null;
             
-            // Stop audio
-            audioElement.pause();
+            audio.pause();
             audioQueue = [];
-            isPlayingAudio = false;
+            isPlaying = false;
             
-            // Stop timer
             stopTimer();
             
-            // Update UI
-            setOrbState('idle');
-            updateStatus('Call ended');
-            
-            // Tell server
-            if (ws && ws.readyState === WebSocket.OPEN) {{
+            if (ws && ws.readyState === 1) {{
                 ws.send(JSON.stringify({{ type: 'stop' }}));
+                ws.close();
             }}
+            ws = null;
+            
+            // Reset bars
+            for (let i = 0; i < NUM_BARS; i++) {{
+                if (barElements[i]) {{
+                    barElements[i].style.transform = 'scaleY(0.1)';
+                    overlayElements[i].style.transform = 'scaleY(0.1)';
+                }}
+            }}
+            
+            // Switch back to idle
+            voiceInterface.classList.remove('active');
+            tryMeSection.classList.remove('hidden');
         }}
         
-        startBtn.onclick = startCall;
-        endBtn.onclick = endCall;
-        
-        // Keep connection alive
-        setInterval(() => {{
-            if (ws && ws.readyState === WebSocket.OPEN) {{
-                ws.send(JSON.stringify({{ type: 'ping' }}));
-            }}
-        }}, 30000);
-        
-        // ========== SETTINGS PANEL ==========
-        const voiceSelect = document.getElementById('voiceSelect');
-        const speedSlider = document.getElementById('speedSlider');
-        const pitchSlider = document.getElementById('pitchSlider');
-        const tempSlider = document.getElementById('tempSlider');
-        const speedValue = document.getElementById('speedValue');
-        const pitchValue = document.getElementById('pitchValue');
-        const tempValue = document.getElementById('tempValue');
-        const saveBtn = document.getElementById('saveBtn');
-        const saveStatus = document.getElementById('saveStatus');
-        
-        // Update slider value displays
-        speedSlider.oninput = () => {{ speedValue.textContent = speedSlider.value + 'x'; }};
-        pitchSlider.oninput = () => {{ pitchValue.textContent = pitchSlider.value + 'x'; }};
-        tempSlider.oninput = () => {{ tempValue.textContent = parseFloat(tempSlider.value).toFixed(2); }};
-        
-        // Save settings to server
-        saveBtn.onclick = async () => {{
-            saveBtn.disabled = true;
-            saveBtn.textContent = 'Saving...';
-            
-            try {{
-                const response = await fetch('/media/agent-settings/' + AGENT_ID, {{
-                    method: 'POST',
-                    headers: {{ 'Content-Type': 'application/json' }},
-                    body: JSON.stringify({{
-                        voice_model: voiceSelect.value,
-                        speed: parseFloat(speedSlider.value),
-                        pitch: parseFloat(pitchSlider.value),
-                        temperature: parseFloat(tempSlider.value)
-                    }})
-                }});
-                
-                if (response.ok) {{
-                    saveStatus.textContent = 'Settings saved! Reloading...';
-                    saveStatus.style.color = '#34c759';
-                    saveStatus.classList.add('show');
-                    // Reload page after short delay to apply new voice
-                    setTimeout(() => {{ window.location.reload(); }}, 1000);
-                    return;
-                }} else {{
-                    saveStatus.textContent = 'Failed to save';
-                    saveStatus.style.color = '#ff3b30';
-                }}
-            }} catch (e) {{
-                saveStatus.textContent = 'Error: ' + e.message;
-                saveStatus.style.color = '#ff3b30';
-            }}
-            
-            saveStatus.classList.add('show');
-            saveBtn.disabled = false;
-            saveBtn.textContent = 'Save Settings';
-            
-            setTimeout(() => {{ saveStatus.classList.remove('show'); }}, 3000);
+        // Event handlers
+        tryMeBtn.onclick = () => {{
+            tryMeSection.classList.add('hidden');
+            voiceInterface.classList.add('active');
+            startCall();
         }};
         
-        connect();
+        endCallBtn.onclick = endCall;
+        
+        // Keep alive
+        setInterval(() => {{
+            if (ws && ws.readyState === 1) ws.send(JSON.stringify({{ type: 'ping' }}));
+        }}, 30000);
     </script>
 </body>
 </html>

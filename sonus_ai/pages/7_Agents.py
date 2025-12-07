@@ -535,7 +535,7 @@ with tab1:
         # Test agent
         st.markdown("### Test Agent")
 
-        test_col1, test_col2, test_col3 = st.columns([2, 2, 1])
+        test_col1, test_col2, test_col3, test_col4 = st.columns([2, 2, 1, 1])
 
         with test_col1:
             test_agent_name = st.selectbox(
@@ -620,6 +620,31 @@ with tab1:
                             st.error(f"Failed to initiate call: {str(e)}")
                     else:
                         st.error("Agent not found")
+
+        with test_col4:
+            st.write("")  # Spacer
+            st.write("")  # Spacer
+            selected_agent_for_browser = (
+                next((a for a in agents if a["name"] == test_agent_name), None)
+                if test_agent_name != "-- Select --"
+                else None
+            )
+
+            if selected_agent_for_browser:
+                voice_url = f"{API_BASE_URL}/media/voice-call/{selected_agent_for_browser['id']}"
+                st.link_button(
+                    "Web Call",
+                    voice_url,
+                    use_container_width=True,
+                    help="Test agent with voice call in browser",
+                )
+            else:
+                st.button(
+                    "Web Call",
+                    use_container_width=True,
+                    disabled=True,
+                    help="Select an agent first",
+                )
 
     else:
         st.markdown(
