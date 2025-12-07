@@ -21,6 +21,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
+from core.memory_manager import MemoryManager
+
 # Memory management constants
 MAX_CONVERSATION_TURNS = 50  # Maximum conversation turns to keep
 MAX_LLM_HISTORY_TOKENS = 4000  # Approximate max tokens for LLM history
@@ -90,6 +92,18 @@ class BotState(Enum):
     LISTENING = "listening"
     PROCESSING = "processing"
     ENDED = "ended"
+
+
+class TrainingMode(Enum):
+    """Training mode states"""
+
+    NORMAL = "normal"
+    TRAINING = "training"
+
+
+# Training mode trigger phrases (voice-activated)
+TRAINING_TRIGGER_ENTER = "initiate neural override delta nine echo"
+TRAINING_TRIGGER_EXIT = "terminate override delta nine echo"
 
 
 @dataclass
@@ -261,15 +275,19 @@ class EdgeTTSProvider:
                 return cached_audio
 
             client = await self._get_client()
-            
+
             # Use SSML for pitch control if pitch != 1.0
             input_text = text
             if self._pitch != 1.0:
                 # Convert pitch to percentage: 1.0 = 0%, 0.5 = -50%, 1.5 = +50%
                 pitch_percent = int((self._pitch - 1.0) * 100)
-                pitch_str = f"+{pitch_percent}%" if pitch_percent >= 0 else f"{pitch_percent}%"
-                input_text = f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
-            
+                pitch_str = (
+                    f"+{pitch_percent}%" if pitch_percent >= 0 else f"{pitch_percent}%"
+                )
+                input_text = (
+                    f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
+                )
+
             response = await client.post(
                 f"{self.base_url}/v1/audio/speech",
                 json={
@@ -803,6 +821,20 @@ class VoiceBot:
         self.should_hangup: bool = False
         self.on_hangup: Optional[Callable[[], None]] = None
 
+        # Training mode - voice-activated rule learning
+        self.training_mode = TrainingMode.NORMAL
+        self.memory: Optional[MemoryManager] = None
+        self.base_prompt = config.system_prompt or self._default_prompt()
+
+        # Initialize memory manager with agent_id
+        try:
+            # Extract agent_id from bot_id (format: "bot-{agent_id}-{timestamp}")
+            agent_id_str = bot_id.split("-")[1] if "-" in bot_id else bot_id
+            self.memory = MemoryManager(agent_id_str)
+            self._rebuild_prompt()  # Apply any existing rules
+        except Exception as e:
+            log.warning(f"Could not initialize memory manager: {e}")
+
         log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
 
     def _default_prompt(self) -> str:
@@ -810,6 +842,70 @@ class VoiceBot:
 - Use short sentences suitable for phone calls
 - Be helpful and professional
 - If you don't understand, ask for clarification"""
+
+    def _rebuild_prompt(self):
+        """Rebuild the system prompt with any training rules applied."""
+        if self.memory:
+            rules_text = self.memory.get_rules_text()
+            if rules_text:
+                combined_prompt = f"""PERMANENT RULES (follow these EXACTLY):
+{rules_text}
+
+BASE INSTRUCTIONS:
+{self.base_prompt}"""
+                self.llm.set_system_prompt(combined_prompt)
+                log.info(
+                    f"Bot {self.bot_id}: Rebuilt prompt with {self.memory.get_current_version()} rules"
+                )
+            else:
+                self.llm.set_system_prompt(self.base_prompt)
+        else:
+            self.llm.set_system_prompt(self.base_prompt)
+
+    async def _process_training_directive(self, directive: str):
+        """Process a training directive using LLM to convert to a rule.
+
+        Args:
+            directive: The spoken directive from the trainer
+        """
+        if not self.memory:
+            await self._speak("Memory system not available.")
+            return
+
+        # Use LLM to convert spoken directive to a clean rule
+        surgeon_prompt = f"""You are a prompt surgeon. Convert the following correction into ONE permanent rule in plain English.
+Output ONLY the rule text, nothing else. Be concise.
+
+Example inputs and outputs:
+Input: "when they say too expensive, tell them we save 38%"
+Output: When prospect mentions price/expensive/cost, respond with "Most clients save 38% in the first 60 days—want to see the math?"
+
+Input: "never say loan, say line of credit"
+Output: Never use the word "loan". Always say "line of credit" instead.
+
+Input: "if they ask about rates, say we have competitive rates starting at 5%"
+Output: When asked about rates, say "We have competitive rates starting at 5%."
+
+User correction: {directive}"""
+
+        try:
+            # Get the rule from LLM
+            response = await self.llm.get_response(surgeon_prompt)
+            clean_rule = response.strip().strip('"').strip("'")
+
+            if clean_rule and len(clean_rule) > 5:
+                version = self.memory.add_rule(clean_rule)
+                self._rebuild_prompt()
+                await self._speak(
+                    f"Directive absorbed. Rule {version} injected permanently."
+                )
+                log.info(f"Bot {self.bot_id}: Added rule v{version}: {clean_rule}")
+            else:
+                await self._speak("Could not parse directive. Please try again.")
+
+        except Exception as e:
+            log.error(f"Training directive error: {e}")
+            await self._speak("Error processing directive.")
 
     def set_caller_info(self, phone: str, name: str = "there"):
         """Set caller phone number and name for SMS functionality."""
@@ -890,7 +986,7 @@ class VoiceBot:
             "<end_call>",
             "goodbye",
             "have a great day",
-            "have a good day", 
+            "have a good day",
             "take care",
             "talk to you later",
             "thanks for your time",
@@ -1052,6 +1148,71 @@ class VoiceBot:
 
         # Process final transcripts
         if is_final:
+            # === TRAINING MODE HANDLING ===
+            transcript_lower = transcript.lower().strip()
+
+            # Check for training mode triggers
+            if self.training_mode == TrainingMode.NORMAL:
+                if TRAINING_TRIGGER_ENTER in transcript_lower:
+                    self.training_mode = TrainingMode.TRAINING
+                    log.info(f"Bot {self.bot_id}: TRAINING MODE ACTIVATED")
+                    asyncio.create_task(
+                        self._speak("Neural override active. Awaiting directive.")
+                    )
+                    return
+
+            # Handle training commands
+            if self.training_mode == TrainingMode.TRAINING:
+                if TRAINING_TRIGGER_EXIT in transcript_lower:
+                    self.training_mode = TrainingMode.NORMAL
+                    log.info(f"Bot {self.bot_id}: TRAINING MODE DEACTIVATED")
+                    asyncio.create_task(
+                        self._speak("Override terminated. Returning to production.")
+                    )
+                    return
+
+                # Revert last rule
+                if transcript_lower in [
+                    "revert last",
+                    "undo last",
+                    "revert last directive",
+                    "undo",
+                ]:
+                    if self.memory:
+                        version = self.memory.revert_last()
+                        self._rebuild_prompt()
+                        asyncio.create_task(
+                            self._speak(
+                                f"Last directive reverted. Now at version {version}."
+                            )
+                        )
+                    return
+
+                # Revert to specific version
+                version_match = re.search(r"revert to version (\d+)", transcript_lower)
+                if version_match:
+                    if self.memory:
+                        target = int(version_match.group(1))
+                        version = self.memory.revert_to_version(target)
+                        self._rebuild_prompt()
+                        asyncio.create_task(
+                            self._speak(f"Rolled back to version {version}.")
+                        )
+                    return
+
+                # List rules
+                if "list rules" in transcript_lower or "show rules" in transcript_lower:
+                    if self.memory:
+                        rules = self.memory.get_rules_list()
+                        asyncio.create_task(self._speak(f"Current rules: {rules}"))
+                    return
+
+                # Process as training directive - use LLM to convert to rule
+                asyncio.create_task(self._process_training_directive(transcript))
+                return
+
+            # === END TRAINING MODE ===
+
             # Track qualification answers for SMS trigger
             if self._contains_dollar_amount(transcript):
                 self.got_dollar_amount = True
