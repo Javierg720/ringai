@@ -1180,33 +1180,34 @@ def get_voice_call_html(
             <div class="visualizer-wrapper">
                 <svg viewBox="0 0 160 100" fill="none">
                     <g id="visualizer-container">
+                        <!-- Main bars: Cyan (#00E5FF) -> Purple (#7C4DFF) -> Pink (#FF4081) -->
                         <rect id="bar-0" class="bar" x="3" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
-                        <rect id="bar-1" class="bar" x="15" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
-                        <rect id="bar-2" class="bar" x="27" y="0" width="8" height="100" rx="4" fill="#00B8D4" />
-                        <rect id="bar-3" class="bar" x="39" y="0" width="8" height="100" rx="4" fill="#2979FF" />
-                        <rect id="bar-4" class="bar" x="51" y="0" width="8" height="100" rx="4" fill="#448AFF" />
-                        <rect id="bar-5" class="bar" x="63" y="0" width="8" height="100" rx="4" fill="#7C4DFF" />
-                        <rect id="bar-6" class="bar" x="75" y="0" width="8" height="100" rx="4" fill="#E040FB" />
-                        <rect id="bar-7" class="bar" x="87" y="0" width="8" height="100" rx="4" fill="#FF4081" />
-                        <rect id="bar-8" class="bar" x="99" y="0" width="8" height="100" rx="4" fill="#FF5252" />
-                        <rect id="bar-9" class="bar" x="111" y="0" width="8" height="100" rx="4" fill="#FF6E40" />
-                        <rect id="bar-10" class="bar" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
-                        <rect id="bar-11" class="bar" x="135" y="0" width="8" height="100" rx="4" fill="#FFC107" />
-                        <rect id="bar-12" class="bar" x="147" y="0" width="8" height="100" rx="4" fill="#FFD740" />
-                        <!-- Overlay bars for depth -->
-                        <rect id="bar-0-o" class="bar-overlay" x="3" y="0" width="8" height="100" rx="4" fill="#008C9E" />
-                        <rect id="bar-1-o" class="bar-overlay" x="15" y="0" width="8" height="100" rx="4" fill="#008C9E" />
-                        <rect id="bar-2-o" class="bar-overlay" x="27" y="0" width="8" height="100" rx="4" fill="#005C6B" />
-                        <rect id="bar-3-o" class="bar-overlay" x="39" y="0" width="8" height="100" rx="4" fill="#003E99" />
-                        <rect id="bar-4-o" class="bar-overlay" x="51" y="0" width="8" height="100" rx="4" fill="#1E40FF" />
-                        <rect id="bar-5-o" class="bar-overlay" x="63" y="0" width="8" height="100" rx="4" fill="#4800CC" />
-                        <rect id="bar-6-o" class="bar-overlay" x="75" y="0" width="8" height="100" rx="4" fill="#A000C8" />
-                        <rect id="bar-7-o" class="bar-overlay" x="87" y="0" width="8" height="100" rx="4" fill="#C20042" />
-                        <rect id="bar-8-o" class="bar-overlay" x="99" y="0" width="8" height="100" rx="4" fill="#CC002C" />
-                        <rect id="bar-9-o" class="bar-overlay" x="111" y="0" width="8" height="100" rx="4" fill="#CC3000" />
-                        <rect id="bar-10-o" class="bar-overlay" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
-                        <rect id="bar-11-o" class="bar-overlay" x="135" y="0" width="8" height="100" rx="4" fill="#CC9000" />
-                        <rect id="bar-12-o" class="bar-overlay" x="147" y="0" width="8" height="100" rx="4" fill="#CC9D00" />
+                        <rect id="bar-1" class="bar" x="15" y="0" width="8" height="100" rx="4" fill="#00D4F5" />
+                        <rect id="bar-2" class="bar" x="27" y="0" width="8" height="100" rx="4" fill="#20B8E8" />
+                        <rect id="bar-3" class="bar" x="39" y="0" width="8" height="100" rx="4" fill="#3E9CDC" />
+                        <rect id="bar-4" class="bar" x="51" y="0" width="8" height="100" rx="4" fill="#5C80D0" />
+                        <rect id="bar-5" class="bar" x="63" y="0" width="8" height="100" rx="4" fill="#6C5FCC" />
+                        <rect id="bar-6" class="bar" x="75" y="0" width="8" height="100" rx="4" fill="#7C4DFF" />
+                        <rect id="bar-7" class="bar" x="87" y="0" width="8" height="100" rx="4" fill="#9545E8" />
+                        <rect id="bar-8" class="bar" x="99" y="0" width="8" height="100" rx="4" fill="#B540C8" />
+                        <rect id="bar-9" class="bar" x="111" y="0" width="8" height="100" rx="4" fill="#D540A8" />
+                        <rect id="bar-10" class="bar" x="123" y="0" width="8" height="100" rx="4" fill="#E84090" />
+                        <rect id="bar-11" class="bar" x="135" y="0" width="8" height="100" rx="4" fill="#F54088" />
+                        <rect id="bar-12" class="bar" x="147" y="0" width="8" height="100" rx="4" fill="#FF4081" />
+                        <!-- Overlay bars for depth (darker versions) -->
+                        <rect id="bar-0-o" class="bar-overlay" x="3" y="0" width="8" height="100" rx="4" fill="#00A0B3" />
+                        <rect id="bar-1-o" class="bar-overlay" x="15" y="0" width="8" height="100" rx="4" fill="#0095AB" />
+                        <rect id="bar-2-o" class="bar-overlay" x="27" y="0" width="8" height="100" rx="4" fill="#1580A0" />
+                        <rect id="bar-3-o" class="bar-overlay" x="39" y="0" width="8" height="100" rx="4" fill="#2A6B98" />
+                        <rect id="bar-4-o" class="bar-overlay" x="51" y="0" width="8" height="100" rx="4" fill="#405890" />
+                        <rect id="bar-5-o" class="bar-overlay" x="63" y="0" width="8" height="100" rx="4" fill="#4A4090" />
+                        <rect id="bar-6-o" class="bar-overlay" x="75" y="0" width="8" height="100" rx="4" fill="#5535B3" />
+                        <rect id="bar-7-o" class="bar-overlay" x="87" y="0" width="8" height="100" rx="4" fill="#6830A0" />
+                        <rect id="bar-8-o" class="bar-overlay" x="99" y="0" width="8" height="100" rx="4" fill="#802888" />
+                        <rect id="bar-9-o" class="bar-overlay" x="111" y="0" width="8" height="100" rx="4" fill="#982875" />
+                        <rect id="bar-10-o" class="bar-overlay" x="123" y="0" width="8" height="100" rx="4" fill="#A82865" />
+                        <rect id="bar-11-o" class="bar-overlay" x="135" y="0" width="8" height="100" rx="4" fill="#B5285D" />
+                        <rect id="bar-12-o" class="bar-overlay" x="147" y="0" width="8" height="100" rx="4" fill="#B32858" />
                     </g>
                 </svg>
             </div>
