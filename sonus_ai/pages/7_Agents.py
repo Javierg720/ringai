@@ -97,12 +97,105 @@ ALL_VOICES = {**EDGE_VOICES, **GEMINI_VOICES}
 from typing import Optional
 
 
+def generate_test_audio_gemini(voice_model: str, text: str) -> Optional[bytes]:
+    """Generate test audio using Gemini TTS API."""
+    import httpx
+    import base64
+
+    # Get Gemini API key from config
+    config = get_config()
+    api_key = config.GEMINI_API_KEY
+
+    if not api_key:
+        st.error("Gemini API key not configured")
+        return None
+
+    # Extract voice name (remove 'gemini-' prefix)
+    voice_name = voice_model[7:] if voice_model.startswith("gemini-") else voice_model
+
+    try:
+        # Gemini TTS API endpoint
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
+
+        payload = {
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
+                },
+            },
+        }
+
+        response = httpx.post(
+            url,
+            params={"key": api_key},
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=30.0,
+        )
+
+        if response.status_code == 200:
+            data = response.json()
+            # Extract audio from response
+            try:
+                audio_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"][
+                    "data"
+                ]
+                audio_data = base64.b64decode(audio_b64)
+
+                # Convert PCM to MP3 using ffmpeg (Gemini returns PCM)
+                import subprocess
+
+                process = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-f",
+                        "s16le",
+                        "-ar",
+                        "24000",
+                        "-ac",
+                        "1",
+                        "-i",
+                        "pipe:0",
+                        "-f",
+                        "mp3",
+                        "-q:a",
+                        "2",
+                        "pipe:1",
+                    ],
+                    input=audio_data,
+                    capture_output=True,
+                )
+                if process.returncode == 0:
+                    return process.stdout
+                else:
+                    st.error(f"Audio conversion error")
+                    return None
+            except (KeyError, IndexError) as e:
+                st.error(f"Failed to extract audio from Gemini response: {e}")
+                return None
+        else:
+            st.error(
+                f"Gemini TTS error: {response.status_code} - {response.text[:200]}"
+            )
+            return None
+    except Exception as e:
+        st.error(f"Gemini TTS error: {e}")
+    return None
+
+
 def generate_test_audio(
     voice_model: str, text: str = TEST_VOICE_PHRASE
 ) -> Optional[bytes]:
-    """Generate test audio using Edge TTS API."""
+    """Generate test audio using Edge TTS or Gemini TTS API."""
     import httpx
 
+    # Use Gemini TTS for Gemini voices
+    if voice_model.startswith("gemini-"):
+        return generate_test_audio_gemini(voice_model, text)
+
+    # Edge TTS for other voices
     tts_url = f"{API_BASE_URL}/tts/v1/audio/speech"
     try:
         # Try local first
