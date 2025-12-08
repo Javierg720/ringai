@@ -34,6 +34,7 @@ class Config(BaseSettings):
     WIDGET_GROQ_API_KEY: str = (
         ""  # Separate key for browser widget, falls back to GROQ_API_KEY
     )
+    GEMINI_API_KEY: str = ""  # Google Gemini API key for Gemini TTS voices
 
     # API Security
     API_SECRET_KEY: str = ""  # Set for production API key authentication

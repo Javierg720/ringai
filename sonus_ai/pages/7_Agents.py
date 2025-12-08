@@ -50,6 +50,45 @@ EDGE_VOICES = {
     "en-US-RogerNeural": "Roger (Male) - Warm",
 }
 
+# Gemini TTS voices - Google's latest high-quality voices
+GEMINI_VOICES = {
+    # Female voices - Best sellers first
+    "gemini-Kore": "Gemini: Kore (Female) - Clear & Natural - BEST",
+    "gemini-Aoede": "Gemini: Aoede (Female) - Warm & Friendly",
+    "gemini-Achernar": "Gemini: Achernar (Female) - Professional",
+    "gemini-Callirrhoe": "Gemini: Callirrhoe (Female) - Conversational",
+    "gemini-Leda": "Gemini: Leda (Female) - Bright",
+    "gemini-Zephyr": "Gemini: Zephyr (Female) - Gentle",
+    "gemini-Autonoe": "Gemini: Autonoe (Female) - Confident",
+    "gemini-Despina": "Gemini: Despina (Female) - Energetic",
+    "gemini-Erinome": "Gemini: Erinome (Female) - Calm",
+    "gemini-Gacrux": "Gemini: Gacrux (Female) - Authoritative",
+    "gemini-Laomedeia": "Gemini: Laomedeia (Female) - Soft",
+    "gemini-Pulcherrima": "Gemini: Pulcherrima (Female) - Elegant",
+    "gemini-Sulafat": "Gemini: Sulafat (Female) - Soothing",
+    "gemini-Vindemiatrix": "Gemini: Vindemiatrix (Female) - Articulate",
+    # Male voices - Best sellers first
+    "gemini-Charon": "Gemini: Charon (Male) - Deep & Professional - BEST",
+    "gemini-Achird": "Gemini: Achird (Male) - Warm",
+    "gemini-Algenib": "Gemini: Algenib (Male) - Clear",
+    "gemini-Algieba": "Gemini: Algieba (Male) - Confident",
+    "gemini-Alnilam": "Gemini: Alnilam (Male) - Strong",
+    "gemini-Enceladus": "Gemini: Enceladus (Male) - Friendly",
+    "gemini-Fenrir": "Gemini: Fenrir (Male) - Bold",
+    "gemini-Iapetus": "Gemini: Iapetus (Male) - Calm",
+    "gemini-Orus": "Gemini: Orus (Male) - Energetic",
+    "gemini-Puck": "Gemini: Puck (Male) - Playful",
+    "gemini-Rasalgethi": "Gemini: Rasalgethi (Male) - Authoritative",
+    "gemini-Sadachbia": "Gemini: Sadachbia (Male) - Soft",
+    "gemini-Sadaltager": "Gemini: Sadaltager (Male) - Steady",
+    "gemini-Schedar": "Gemini: Schedar (Male) - Rich",
+    "gemini-Umbriel": "Gemini: Umbriel (Male) - Mellow",
+    "gemini-Zubenelgenubi": "Gemini: Zubenelgenubi (Male) - Deep",
+}
+
+# Combined voice options for UI
+ALL_VOICES = {**EDGE_VOICES, **GEMINI_VOICES}
+
 # ============================================================================
 # HELPER FUNCTIONS
 # ============================================================================
@@ -216,9 +255,11 @@ st.markdown("---")
 # UNIFIED CREATE/EDIT FORM
 # ============================================================================
 
-# Load existing agent data if editing
+# Load existing agent data if editing (only on first load, not after form submit)
 agent_data = None
-if st.session_state.selected_agent_id:
+is_editing = st.session_state.selected_agent_id is not None
+
+if is_editing:
     agent_data = db.get_agent(st.session_state.selected_agent_id)
 
 form_title = f"Edit: {agent_data['name']}" if agent_data else "Create New Agent"
@@ -229,8 +270,9 @@ st.markdown("#### Voice")
 voice_col1, voice_col2 = st.columns([4, 1])
 
 with voice_col1:
-    voice_options = list(EDGE_VOICES.keys())
-    voice_labels = list(EDGE_VOICES.values())
+    # Use ALL_VOICES which includes both Edge and Gemini voices
+    voice_options = list(ALL_VOICES.keys())
+    voice_labels = list(ALL_VOICES.values())
 
     current_voice = (
         agent_data.get("voice_model", "en-US-AvaNeural")
@@ -245,6 +287,7 @@ with voice_col1:
         "Voice",
         voice_labels,
         index=current_idx,
+        key="voice_select",
         label_visibility="collapsed",
     )
     selected_voice = voice_options[voice_labels.index(selected_voice_label)]
@@ -257,6 +300,9 @@ with voice_col2:
                 play_audio(audio)
                 st.success(f"Playing: {selected_voice_label}")
 
+# Use unique keys for all form fields to ensure proper state management
+agent_id_str = str(st.session_state.selected_agent_id) if is_editing else "new"
+
 # Main form
 with st.form("agent_form", clear_on_submit=False):
     # Name
@@ -264,6 +310,7 @@ with st.form("agent_form", clear_on_submit=False):
         "Agent Name *",
         value=agent_data.get("name", "") if agent_data else "",
         placeholder="e.g., Sales Agent, Support Bot",
+        key=f"name_{agent_id_str}",
     )
 
     # Prompt
@@ -281,6 +328,7 @@ Guidelines:
 - Keep responses concise
 - Listen to customer needs""",
         label_visibility="collapsed",
+        key=f"prompt_{agent_id_str}",
     )
 
     # Voice settings
@@ -296,6 +344,7 @@ Guidelines:
             value=float(agent_data.get("speed", 1.0)) if agent_data else 1.0,
             step=0.1,
             help="1.0 = normal speed",
+            key=f"speed_{agent_id_str}",
         )
 
         pitch = st.slider(
@@ -305,6 +354,7 @@ Guidelines:
             value=float(agent_data.get("pitch", 1.0)) if agent_data else 1.0,
             step=0.1,
             help="1.0 = normal pitch",
+            key=f"pitch_{agent_id_str}",
         )
 
     with col2:
@@ -315,6 +365,7 @@ Guidelines:
             value=float(agent_data.get("temperature", 0.7)) if agent_data else 0.7,
             step=0.05,
             help="Lower = more focused, Higher = more creative",
+            key=f"temp_{agent_id_str}",
         )
 
         interrupt_sensitivity = st.slider(
@@ -326,6 +377,7 @@ Guidelines:
             else 0.5,
             step=0.05,
             help="Higher = easier to interrupt",
+            key=f"interrupt_{agent_id_str}",
         )
 
     # Voicemail
@@ -337,6 +389,7 @@ Guidelines:
         placeholder="Hi {{first_name}}, this is calling from {{business_name}}...",
         label_visibility="collapsed",
         help="Leave empty to skip voicemail",
+        key=f"vm_{agent_id_str}",
     )
 
     # Submit
@@ -365,10 +418,15 @@ if submitted:
     elif not prompt.strip():
         st.error("Agent prompt is required")
     else:
-        if agent_data and st.session_state.selected_agent_id is not None:
-            # Update existing
+        if is_editing and st.session_state.selected_agent_id is not None:
+            # Update existing agent
+            agent_id = int(st.session_state.selected_agent_id)
+
+            # Debug: show what we're saving
+            # st.info(f"Saving prompt ({len(prompt)} chars) to agent {agent_id}")
+
             success = db.update_agent(
-                int(st.session_state.selected_agent_id),
+                agent_id,
                 name=name.strip(),
                 prompt=prompt.strip(),
                 voice_model=selected_voice,
@@ -380,11 +438,13 @@ if submitted:
             )
             if success:
                 st.success(f"Saved: {name}")
+                # Force clear the cache to reload fresh data
+                st.cache_data.clear()
                 st.rerun()
             else:
                 st.error("Failed to save. Name might already exist.")
         else:
-            # Create new
+            # Create new agent
             agent_id = db.create_agent(
                 name=name.strip(),
                 prompt=prompt.strip(),
