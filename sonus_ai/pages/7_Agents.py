@@ -193,6 +193,15 @@ db = get_db()
 if "selected_agent_id" not in st.session_state:
     st.session_state.selected_agent_id = None
 
+# Show save confirmation message if set
+if st.session_state.get("save_success_msg"):
+    st.success(st.session_state.save_success_msg)
+    st.session_state.save_success_msg = None
+
+if st.session_state.get("save_error_msg"):
+    st.error(st.session_state.save_error_msg)
+    st.session_state.save_error_msg = None
+
 # ============================================================================
 # AGENT LIST & SELECTION
 # ============================================================================
@@ -475,12 +484,15 @@ if submitted:
                 vm_message=vm_message.strip() if vm_message else None,
             )
             if success:
-                st.success(f"Saved: {name}")
+                st.session_state.save_success_msg = f"✓ Saved: {name}"
                 # Force clear the cache to reload fresh data
                 st.cache_data.clear()
                 st.rerun()
             else:
-                st.error("Failed to save. Name might already exist.")
+                st.session_state.save_error_msg = (
+                    "Failed to save. Name might already exist."
+                )
+                st.rerun()
         else:
             # Create new agent
             agent_id = db.create_agent(
@@ -494,11 +506,14 @@ if submitted:
                 vm_message=vm_message.strip() if vm_message else None,
             )
             if agent_id:
-                st.success(f"Created: {name}")
+                st.session_state.save_success_msg = f"✓ Created: {name}"
                 st.session_state.selected_agent_id = agent_id
                 st.rerun()
             else:
-                st.error("Failed to create. Name might already exist.")
+                st.session_state.save_error_msg = (
+                    "Failed to create. Name might already exist."
+                )
+                st.rerun()
 
 # ============================================================================
 # TEST CALL SECTION
