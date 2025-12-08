@@ -37,17 +37,25 @@ TEST_VOICE_PHRASE = (
 
 # Edge TTS voices - the good ones for sales
 EDGE_VOICES = {
+    # Female voices - US English
     "en-US-AvaNeural": "Ava (Female) - Best for Sales",
-    "en-US-AndrewNeural": "Andrew (Male) - Best for Sales",
+    "en-US-AvaMultilingualNeural": "Ava Multilingual (Female) - Versatile",
     "en-US-EmmaNeural": "Emma (Female) - Warm & Friendly",
-    "en-US-BrianNeural": "Brian (Male) - Professional",
+    "en-US-EmmaMultilingualNeural": "Emma Multilingual (Female) - Natural",
     "en-US-JennyNeural": "Jenny (Female) - Clear & Natural",
+    "en-US-AriaNeural": "Aria (Female) - Expressive",
+    "en-US-AnaNeural": "Ana (Female) - Young & Bright",
+    "en-US-MichelleNeural": "Michelle (Female) - Professional",
+    # Male voices - US English
+    "en-US-AndrewNeural": "Andrew (Male) - Best for Sales",
+    "en-US-BrianNeural": "Brian (Male) - Professional",
     "en-US-GuyNeural": "Guy (Male) - Confident",
-    "en-US-AriaNeural": "Aria (Female)",
-    "en-US-ChristopherNeural": "Christopher (Male)",
+    "en-US-ChristopherNeural": "Christopher (Male) - Authoritative",
     "en-US-EricNeural": "Eric (Male) - Deep",
-    "en-US-MichelleNeural": "Michelle (Female)",
     "en-US-RogerNeural": "Roger (Male) - Warm",
+    "en-US-SteffanNeural": "Steffan (Male) - Casual",
+    "en-US-AndrewMultilingualNeural": "Andrew Multilingual (Male) - Versatile",
+    "en-US-BrianMultilingualNeural": "Brian Multilingual (Male) - Smooth",
 }
 
 # Deepgram Aura TTS voices - Low latency, high quality
