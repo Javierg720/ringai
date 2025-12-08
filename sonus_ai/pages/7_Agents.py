@@ -114,7 +114,7 @@ def generate_test_audio_gemini(voice_model: str, text: str) -> Optional[bytes]:
     voice_name = voice_model[7:] if voice_model.startswith("gemini-") else voice_model
 
     try:
-        # Gemini TTS API endpoint
+        # Gemini TTS API endpoint - using the correct TTS model
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
 
         payload = {
@@ -132,7 +132,107 @@ def generate_test_audio_gemini(voice_model: str, text: str) -> Optional[bytes]:
             params={"key": api_key},
             json=payload,
             headers={"Content-Type": "application/json"},
-            timeout=30.0,
+            timeout=60.0,  # Increased timeout for TTS generation
+        )
+
+        if response.status_code == 200:
+            data = response.json()
+            # Extract audio from response
+            try:
+                audio_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"][
+                    "data"
+                ]
+                audio_data = base64.b64decode(audio_b64)
+
+                # Convert PCM (16-bit signed, 24kHz, mono) to MP3 using ffmpeg
+                import subprocess
+
+                process = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-f",
+                        "s16le",
+                        "-ar",
+                        "24000",
+                        "-ac",
+                        "1",
+                        "-i",
+                        "pipe:0",
+                        "-f",
+                        "mp3",
+                        "-b:a",
+                        "128k",
+                        "pipe:1",
+                    ],
+                    input=audio_data,
+                    capture_output=True,
+                )
+                if process.returncode == 0 and process.stdout:
+                    return process.stdout
+                else:
+                    # Fallback: return raw PCM wrapped as WAV
+                    import struct
+
+                    sample_rate = 24000
+                    num_channels = 1
+                    bits_per_sample = 16
+                    byte_rate = sample_rate * num_channels * bits_per_sample // 8
+                    block_align = num_channels * bits_per_sample // 8
+                    data_size = len(audio_data)
+
+                    wav_header = struct.pack(
+                        "<4sI4s4sIHHIIHH4sI",
+                        b"RIFF",
+                        36 + data_size,
+                        b"WAVE",
+                        b"fmt ",
+                        16,
+                        1,
+                        num_channels,
+                        sample_rate,
+                        byte_rate,
+                        block_align,
+                        bits_per_sample,
+                        b"data",
+                        data_size,
+                    )
+                    return wav_header + audio_data
+            except (KeyError, IndexError) as e:
+                st.error(f"Failed to extract audio from Gemini response: {e}")
+                return None
+        else:
+            st.error(
+                f"Gemini TTS error: {response.status_code} - {response.text[:200]}"
+            )
+            return None
+    except Exception as e:
+        st.error(f"Gemini TTS error: {e}")
+    return None
+
+    # Extract voice name (remove 'gemini-' prefix)
+    voice_name = voice_model[7:] if voice_model.startswith("gemini-") else voice_model
+
+    try:
+        # Gemini TTS API endpoint - using the correct TTS model
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
+
+        payload = {
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
+                },
+            },
+        }
+
+        response = httpx.post(
+            url,
+            params={"key": api_key},
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=60.0,  # Increased timeout for TTS generation
         )
 
         if response.status_code == 200:
@@ -224,11 +324,11 @@ def generate_test_audio(
     return None
 
 
-def play_audio(audio_bytes: bytes):
+def play_audio(audio_bytes: bytes, mime_type: str = "audio/mp3"):
     """Auto-play audio in browser."""
     b64 = base64.b64encode(audio_bytes).decode()
     st.markdown(
-        f'<audio autoplay><source src="data:audio/mp3;base64,{b64}" type="audio/mp3"></audio>',
+        f'<audio autoplay><source src="data:{mime_type};base64,{b64}" type="{mime_type}"></audio>',
         unsafe_allow_html=True,
     )
 
