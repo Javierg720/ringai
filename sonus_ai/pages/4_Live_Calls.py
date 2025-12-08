@@ -319,6 +319,116 @@ else:
                         else:
                             st.error("Failed to take over")
 
+                # Listen button
+                listen_key = f"listen_{call_sid}"
+                if st.button(
+                    "🎧 Listen",
+                    key=listen_key,
+                    use_container_width=True,
+                    type="secondary",
+                ):
+                    st.session_state[f"listening_{call_sid}"] = True
+                    st.rerun()
+
+                # Show audio player if listening
+                if st.session_state.get(f"listening_{call_sid}"):
+                    st.markdown("**🔊 Live Audio**")
+                    # Get WebSocket URL for this call
+                    ws_url = f"wss://dialer.ringai.us/media/listen/{call_sid}"
+
+                    # Inject JavaScript audio player
+                    import streamlit.components.v1 as components
+
+                    audio_player_html = f'''
+                    <div id="audio-status-{call_sid[:8]}" style="padding: 10px; background: #1a1a2e; border-radius: 8px; margin: 5px 0;">
+                        <div style="color: #00ff88; font-size: 12px; margin-bottom: 5px;">● Listening to call...</div>
+                        <div id="audio-level-{call_sid[:8]}" style="height: 4px; background: #333; border-radius: 2px; overflow: hidden;">
+                            <div id="level-bar-{call_sid[:8]}" style="height: 100%; width: 0%; background: linear-gradient(90deg, #00ff88, #00ccff); transition: width 0.1s;"></div>
+                        </div>
+                        <button onclick="stopListening_{call_sid[:8]}()" style="margin-top: 8px; padding: 4px 12px; background: #ff4444; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px;">Stop</button>
+                    </div>
+                    <script>
+                        (function() {{
+                            const callSid = "{call_sid}";
+                            const wsUrl = "{ws_url}";
+                            let audioContext = null;
+                            let ws = null;
+                            
+                            // Mulaw decode table
+                            const MULAW_DECODE = new Int16Array(256);
+                            for (let i = 0; i < 256; i++) {{
+                                let m = ~i;
+                                let sign = (m & 0x80) ? -1 : 1;
+                                let exponent = (m >> 4) & 0x07;
+                                let mantissa = m & 0x0F;
+                                let sample = ((mantissa << 3) + 0x84) << exponent;
+                                MULAW_DECODE[i] = sign * (sample - 0x84);
+                            }}
+                            
+                            function decodeMulaw(base64) {{
+                                const bytes = atob(base64);
+                                const samples = new Float32Array(bytes.length);
+                                for (let i = 0; i < bytes.length; i++) {{
+                                    samples[i] = MULAW_DECODE[bytes.charCodeAt(i) & 0xFF] / 32768.0;
+                                }}
+                                return samples;
+                            }}
+                            
+                            function initAudio() {{
+                                if (!audioContext) {{
+                                    audioContext = new (window.AudioContext || window.webkitAudioContext)({{sampleRate: 8000}});
+                                }}
+                                return audioContext;
+                            }}
+                            
+                            function playAudio(samples) {{
+                                const ctx = initAudio();
+                                const buffer = ctx.createBuffer(1, samples.length, 8000);
+                                buffer.getChannelData(0).set(samples);
+                                const source = ctx.createBufferSource();
+                                source.buffer = buffer;
+                                source.connect(ctx.destination);
+                                source.start();
+                                
+                                // Update level bar
+                                const maxSample = Math.max(...samples.map(Math.abs));
+                                const levelBar = document.getElementById("level-bar-{call_sid[:8]}");
+                                if (levelBar) {{
+                                    levelBar.style.width = (maxSample * 100) + "%";
+                                }}
+                            }}
+                            
+                            function connect() {{
+                                ws = new WebSocket(wsUrl);
+                                ws.onopen = () => console.log("Connected to call audio");
+                                ws.onmessage = (event) => {{
+                                    try {{
+                                        const msg = JSON.parse(event.data);
+                                        if (msg.type === "audio" && msg.payload) {{
+                                            const samples = decodeMulaw(msg.payload);
+                                            playAudio(samples);
+                                        }}
+                                    }} catch(e) {{ console.error(e); }}
+                                }};
+                                ws.onclose = () => {{
+                                    const status = document.getElementById("audio-status-{call_sid[:8]}");
+                                    if (status) status.querySelector("div").textContent = "○ Disconnected";
+                                }};
+                            }}
+                            
+                            window.stopListening_{call_sid[:8]} = function() {{
+                                if (ws) ws.close();
+                                if (audioContext) audioContext.close();
+                                const status = document.getElementById("audio-status-{call_sid[:8]}");
+                                if (status) status.remove();
+                            }};
+                            
+                            connect();
+                        }})();
+                    </script>
+                    '''
+                    components.html(audio_player_html, height=80)
+
                 # Hangup button
                 if st.button(
                     "📴 Hang Up",

@@ -247,6 +247,9 @@ class ActiveCallsManager:
 # Global thread-safe active calls manager
 active_calls_manager = ActiveCallsManager()
 
+# Registry for MediaStreamHandlers (for audio listening)
+_stream_handlers: Dict[str, "MediaStreamHandler"] = {}
+
 
 class MediaStreamHandler:
     """Handles a single SignalWire media stream connection."""
@@ -285,6 +288,59 @@ class MediaStreamHandler:
         self._keepalive_failures = 0
         # Audio backpressure: max pending audio sends per call (instance-level for scalability)
         self._audio_semaphore = asyncio.Semaphore(10)
+        # Audio listeners for live monitoring (WebSocket connections)
+        self._audio_listeners: set[WebSocket] = set()
+
+    def add_audio_listener(self, ws: WebSocket):
+        """Add a WebSocket listener for live audio monitoring."""
+        self._audio_listeners.add(ws)
+        logger.info(
+            f"Added audio listener for call {self.call_sid}. Total listeners: {len(self._audio_listeners)}"
+        )
+
+    def remove_audio_listener(self, ws: WebSocket):
+        """Remove a WebSocket listener."""
+        self._audio_listeners.discard(ws)
+        logger.info(
+            f"Removed audio listener for call {self.call_sid}. Total listeners: {len(self._audio_listeners)}"
+        )
+
+    async def broadcast_audio_to_listeners(
+        self, audio_bytes: bytes, source: str = "caller"
+    ):
+        """Broadcast audio to all connected listeners.
+
+        Args:
+            audio_bytes: Raw mulaw audio bytes
+            source: 'caller' or 'agent' to identify audio source
+        """
+        if not self._audio_listeners:
+            return
+
+        # Send as base64 encoded JSON with source info
+        message = json.dumps(
+            {
+                "type": "audio",
+                "source": source,
+                "payload": base64.b64encode(audio_bytes).decode("utf-8"),
+            }
+        )
+
+        # Broadcast to all listeners, remove dead connections
+        dead_listeners = set()
+        for listener in self._audio_listeners:
+            try:
+                if listener.client_state == WebSocketState.CONNECTED:
+                    await listener.send_text(message)
+                else:
+                    dead_listeners.add(listener)
+            except Exception as e:
+                logger.debug(f"Error sending to listener: {e}")
+                dead_listeners.add(listener)
+
+        # Clean up dead listeners
+        for listener in dead_listeners:
+            self._audio_listeners.discard(listener)
 
     def _handle_bot_hangup(self):
         """Handle hangup request from bot (when LLM says goodbye)."""
@@ -567,6 +623,8 @@ class MediaStreamHandler:
                 raise
 
             self.is_active = True
+            # Register this handler for audio listening
+            _stream_handlers[self.call_sid] = self
             logger.info(
                 f"VoiceBot created for call {self.call_sid} with custom prompt: {bool(system_prompt)}, call_type={self.call_type}"
             )
@@ -625,6 +683,12 @@ class MediaStreamHandler:
         try:
             # Decode base64 mulaw audio
             audio_bytes = base64.b64decode(payload)
+
+            # Broadcast to listeners (caller audio)
+            if self._audio_listeners:
+                asyncio.create_task(
+                    self.broadcast_audio_to_listeners(audio_bytes, "caller")
+                )
 
             # Feed to bot - it handles mulaw->linear16 conversion
             await self.bot.process_audio(audio_bytes)
@@ -700,6 +764,12 @@ class MediaStreamHandler:
             return
 
         try:
+            # Broadcast to listeners (agent audio)
+            if self._audio_listeners:
+                asyncio.create_task(
+                    self.broadcast_audio_to_listeners(mulaw_chunk, "agent")
+                )
+
             # Encode mulaw to base64 (no conversion needed - bot sends mulaw)
             payload = base64.b64encode(mulaw_chunk).decode("utf-8")
 
@@ -738,6 +808,17 @@ class MediaStreamHandler:
         Even if bot.stop() fails, we must remove the reference to allow GC.
         """
         self.is_active = False  # Stop keepalive loop
+
+        # Unregister from stream handlers
+        _stream_handlers.pop(self.call_sid, None)
+
+        # Close all audio listeners
+        for listener in list(self._audio_listeners):
+            try:
+                await listener.close()
+            except Exception:
+                pass
+        self._audio_listeners.clear()
 
         # Save call history before cleanup
         await self._save_call_history()
@@ -1031,3 +1112,69 @@ async def stop_periodic_cleanup():
             pass
         logger.info("Periodic cleanup task stopped")
     _cleanup_task = None
+
+
+@router.websocket("/listen/{call_sid}")
+async def listen_to_call(websocket: WebSocket, call_sid: str):
+    """
+    WebSocket endpoint to listen to a live call.
+
+    Streams mulaw audio from both caller and agent to the connected client.
+    Audio is sent as JSON messages with base64 encoded payload:
+    {
+        "type": "audio",
+        "source": "caller" | "agent",
+        "payload": "<base64 encoded mulaw audio>"
+    }
+    """
+    await websocket.accept()
+    logger.info(f"Audio listener connected for call {call_sid}")
+
+    # Find the stream handler for this call
+    handler = _stream_handlers.get(call_sid)
+    if not handler:
+        logger.warning(f"No active call found for {call_sid}")
+        await websocket.send_text(
+            json.dumps(
+                {"type": "error", "message": f"Call {call_sid} not found or not active"}
+            )
+        )
+        await websocket.close()
+        return
+
+    # Add this websocket as a listener
+    handler.add_audio_listener(websocket)
+
+    try:
+        # Keep connection alive and wait for disconnect
+        while True:
+            try:
+                # Wait for any message (ping/pong or close)
+                data = await asyncio.wait_for(
+                    websocket.receive_text(),
+                    timeout=30.0,  # Keepalive timeout
+                )
+                # Handle ping messages
+                msg = json.loads(data)
+                if msg.get("type") == "ping":
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+            except asyncio.TimeoutError:
+                # Send keepalive
+                try:
+                    await websocket.send_text(json.dumps({"type": "keepalive"}))
+                except Exception:
+                    break
+            except WebSocketDisconnect:
+                break
+            except Exception as e:
+                logger.debug(f"Listener error for {call_sid}: {e}")
+                break
+    finally:
+        # Remove listener on disconnect
+        handler.remove_audio_listener(websocket)
+        logger.info(f"Audio listener disconnected for call {call_sid}")
+
+
+def get_stream_handler(call_sid: str) -> Optional["MediaStreamHandler"]:
+    """Get the MediaStreamHandler for a call (for external access)."""
+    return _stream_handlers.get(call_sid)
