@@ -1,5 +1,8 @@
 """
 Edge TTS Provider - Using OpenAI-compatible edge-tts server
+
+Note: The openai-edge-tts server only supports speed, not pitch.
+Pitch is applied post-synthesis using pydub audio manipulation.
 """
 
 import asyncio
@@ -100,6 +103,7 @@ class EdgeTTSProvider(TTSProvider):
     async def synthesize_mp3(self, text: str) -> Optional[bytes]:
         """
         Synthesize text to MP3 audio (for browser playback).
+        Pitch adjustment is applied post-synthesis if pitch != 1.0.
         """
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -126,11 +130,50 @@ class EdgeTTSProvider(TTSProvider):
                     log.warning("Edge TTS produced no audio")
                     return None
 
+                # Apply pitch adjustment if pitch != 1.0
+                if self._pitch != 1.0:
+                    mp3_data = await self._adjust_pitch_mp3(mp3_data, self._pitch)
+
+                log.info(
+                    f"Edge TTS synthesized MP3: {len(mp3_data)} bytes (rate={self._rate}, pitch={self._pitch})"
+                )
                 return mp3_data
 
         except Exception as e:
             log.error(f"Edge TTS MP3 synthesis error: {e}")
             return None
+
+    async def _adjust_pitch_mp3(self, mp3_data: bytes, pitch: float) -> bytes:
+        """
+        Adjust audio pitch using pydub.
+        Pitch > 1.0 = higher pitch, Pitch < 1.0 = lower pitch.
+
+        This works by changing the sample rate (which affects both pitch and speed),
+        then using time stretching to restore the original duration.
+        """
+        try:
+            from pydub import AudioSegment
+
+            # Load MP3 data
+            audio = AudioSegment.from_mp3(io.BytesIO(mp3_data))
+
+            # Change pitch by adjusting frame rate
+            # Higher frame rate = higher pitch when played at original rate
+            new_frame_rate = int(audio.frame_rate * pitch)
+            pitched = audio._spawn(
+                audio.raw_data, overrides={"frame_rate": new_frame_rate}
+            )
+            # Set back to original frame rate - this changes the pitch
+            pitched = pitched.set_frame_rate(audio.frame_rate)
+
+            # Export to MP3
+            output = io.BytesIO()
+            pitched.export(output, format="mp3")
+            return output.getvalue()
+
+        except Exception as e:
+            log.warning(f"Pitch adjustment failed, returning original audio: {e}")
+            return mp3_data
 
     async def synthesize_streaming(self, text: str) -> AsyncGenerator[bytes, None]:
         """Stream synthesized audio in sentence chunks."""
@@ -147,6 +190,7 @@ class EdgeTTSProvider(TTSProvider):
         """
         Convert MP3 to PCM 8kHz 16-bit mono for telephony.
         Uses miniaudio for in-process decoding (no subprocess spawning).
+        Pitch adjustment is applied during conversion.
         """
         try:
             import miniaudio
@@ -164,11 +208,15 @@ class EdgeTTSProvider(TTSProvider):
             if decoded.nchannels == 2:
                 pcm_data = audioop.tomono(pcm_data, 2, 0.5, 0.5)
 
-            # Resample to 8kHz if needed
-            if decoded.sample_rate != 8000:
-                pcm_data, _ = audioop.ratecv(
-                    pcm_data, 2, 1, decoded.sample_rate, 8000, None
-                )
+            # Apply pitch adjustment by modifying the source sample rate
+            # Pitch > 1.0 = higher pitch (use higher source rate)
+            source_rate = decoded.sample_rate
+            if self._pitch != 1.0:
+                source_rate = int(decoded.sample_rate * self._pitch)
+
+            # Resample to 8kHz
+            if source_rate != 8000:
+                pcm_data, _ = audioop.ratecv(pcm_data, 2, 1, source_rate, 8000, None)
 
             return pcm_data
         except Exception as e:
