@@ -263,8 +263,12 @@ def edit_lead_dialog(lead_id):
 
     with edit_col1:
         edit_phone = st.text_input("Phone *", value=lead_to_edit["phone"] or "")
-        edit_firstname = st.text_input("First Name", value=lead_to_edit.get("firstname") or "")
-        edit_lastname = st.text_input("Last Name", value=lead_to_edit.get("lastname") or "")
+        edit_firstname = st.text_input(
+            "First Name", value=lead_to_edit.get("firstname") or ""
+        )
+        edit_lastname = st.text_input(
+            "Last Name", value=lead_to_edit.get("lastname") or ""
+        )
         edit_email = st.text_input("Email", value=lead_to_edit["email"] or "")
         edit_company = st.text_input("Company", value=lead_to_edit.get("company") or "")
 
@@ -491,7 +495,8 @@ with tab1:
             l
             for l in filtered_leads
             if (l["phone"] and search_lower in l["phone"].lower())
-            or (l["name"] and search_lower in l["name"].lower())
+            or (l.get("firstname") and search_lower in l.get("firstname", "").lower())
+            or (l.get("lastname") and search_lower in l.get("lastname", "").lower())
             or (l["email"] and search_lower in l["email"].lower())
         ]
 
@@ -577,11 +582,12 @@ with tab1:
     # Display leads table
     if page_leads:
         # Table header
-        header_cols = st.columns([0.5, 2, 2, 2, 1.5, 1, 1, 1.5, 2.5])
+        header_cols = st.columns([0.5, 2, 1.5, 1.5, 2, 1.5, 1, 1, 1.5, 2.5])
         headers = [
             "☑",
             "Phone",
-            "Name",
+            "First Name",
+            "Last Name",
             "Email",
             "Campaign",
             "Status",
@@ -603,7 +609,7 @@ with tab1:
 
         # Table rows (paginated)
         for lead in page_leads:
-            row_cols = st.columns([0.5, 2, 2, 2, 1.5, 1, 1, 1.5, 2.5])
+            row_cols = st.columns([0.5, 2, 1.5, 1.5, 2, 1.5, 1, 1, 1.5, 2.5])
 
             with row_cols[0]:
                 is_selected = st.checkbox(
@@ -627,25 +633,28 @@ with tab1:
                 st.text(lead["phone"] or "N/A")
 
             with row_cols[2]:
-                st.text(lead["name"] or "N/A")
+                st.text(lead.get("firstname") or "N/A")
 
             with row_cols[3]:
-                st.text(lead["email"] or "N/A")
+                st.text(lead.get("lastname") or "N/A")
 
             with row_cols[4]:
-                st.text(get_campaign_name(lead["campaign_id"]))
+                st.text(lead["email"] or "N/A")
 
             with row_cols[5]:
+                st.text(get_campaign_name(lead["campaign_id"]))
+
+            with row_cols[6]:
                 status = lead["status"] or "new"
                 st.text(status)
 
-            with row_cols[6]:
+            with row_cols[7]:
                 st.text(str(lead["attempts"] or 0))
 
-            with row_cols[7]:
+            with row_cols[8]:
                 st.text(format_last_called(lead["last_called"]))
 
-            with row_cols[8]:
+            with row_cols[9]:
                 action_col1, action_col2 = st.columns(2)
 
                 with action_col1:
