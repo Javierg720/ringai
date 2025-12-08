@@ -174,6 +174,42 @@ class DeepgramTTSProvider:
             log.error(f"Deepgram TTS synthesis error: {e}")
             return None
 
+    async def synthesize_mp3(self, text: str) -> Optional[bytes]:
+        """
+        Synthesize text to MP3 audio (for browser playback).
+        Deepgram returns MP3 by default, so this is simpler than PCM conversion.
+        """
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(
+                    self.base_url,
+                    params={"model": self.model},
+                    json={"text": text},
+                    headers={
+                        "Authorization": f"Token {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                )
+
+                if response.status_code != 200:
+                    log.error(
+                        f"Deepgram TTS API error: {response.status_code} - {response.text[:200]}"
+                    )
+                    return None
+
+                mp3_data = response.content
+
+                if not mp3_data:
+                    log.error("Deepgram TTS returned empty audio")
+                    return None
+
+                log.info(f"Deepgram TTS synthesized MP3: {len(mp3_data)} bytes")
+                return mp3_data
+
+        except Exception as e:
+            log.error(f"Deepgram TTS MP3 synthesis error: {e}")
+            return None
+
     async def _mp3_to_pcm(self, mp3_data: bytes) -> Optional[bytes]:
         """Convert MP3 to PCM 8kHz 16-bit mono using miniaudio."""
         try:
