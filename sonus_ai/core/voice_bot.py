@@ -260,6 +260,7 @@ class BotConfig:
     # API Keys
     groq_api_key: str
     deepgram_api_key: str
+    gemini_api_key: str = ""  # Google Gemini API key
 
     # Voice settings
     voice: str = "en-US-AvaNeural"
@@ -270,6 +271,7 @@ class BotConfig:
     deepgram_tts_enabled: bool = True  # Use Deepgram for deepgram-* voices
 
     # LLM settings
+    llm_provider: str = "groq"  # "groq" or "gemini"
     temperature: float = 0.5  # Lower for more focused, consistent responses
     system_prompt: Optional[str] = None
     max_tokens: int = 150  # Limit response length for conversational brevity
@@ -855,6 +857,114 @@ class GroqLLMProvider:
 
 
 # =============================================================================
+# LLM PROVIDER - Google Gemini
+# =============================================================================
+
+
+class GeminiLLMProvider:
+    """Google Gemini LLM provider for conversational AI."""
+
+    MODELS = {
+        "gemini-2.0-flash": "gemini-2.0-flash",
+        "gemini-2.0-flash-lite": "gemini-2.0-flash-lite",
+        "gemini-1.5-flash": "gemini-1.5-flash",
+        "gemini-1.5-pro": "gemini-1.5-pro",
+    }
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-2.0-flash",
+        temperature: float = 0.5,
+        max_tokens: int = 150,
+    ):
+        import google.generativeai as genai
+
+        genai.configure(api_key=api_key)
+        self.model_name = self.MODELS.get(model, model)
+        self.model = genai.GenerativeModel(self.model_name)
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.system_prompt = ""
+        self.history: List[Dict[str, str]] = []
+        self.max_history = 10
+        self._max_history_tokens = MAX_LLM_HISTORY_TOKENS
+
+        log.info(f"Gemini LLM initialized: model={self.model_name}")
+
+    def set_system_prompt(self, prompt: str):
+        self.system_prompt = prompt
+
+    def set_temperature(self, temp: float):
+        self.temperature = max(0.0, min(1.0, temp))
+
+    def clear_history(self):
+        self.history = []
+
+    async def close(self):
+        """Close the Gemini client (no-op, stateless)."""
+        log.debug("Gemini LLM client closed")
+
+    def _trim_history_by_tokens(self):
+        """Trim history based on estimated token count (4 chars ≈ 1 token)."""
+        total_chars = sum(len(msg["content"]) for msg in self.history)
+        estimated_tokens = total_chars // CHARS_PER_TOKEN
+
+        while estimated_tokens > self._max_history_tokens and len(self.history) > 2:
+            removed = self.history[:2]
+            self.history = self.history[2:]
+            removed_chars = sum(len(msg["content"]) for msg in removed)
+            estimated_tokens -= removed_chars // CHARS_PER_TOKEN
+
+    async def get_response(self, user_message: str) -> str:
+        """Get complete response from Gemini."""
+        full_response = ""
+        async for chunk in self.get_response_stream(user_message):
+            full_response += chunk
+        return full_response
+
+    async def get_response_stream(self, user_message: str) -> AsyncGenerator[str, None]:
+        """Stream response from Gemini."""
+        self.history.append({"role": "user", "content": user_message})
+
+        # Trim history if needed
+        if len(self.history) > self.max_history * 2:
+            self.history = self.history[-self.max_history * 2 :]
+        self._trim_history_by_tokens()
+
+        # Build the prompt with system instruction and history
+        # Gemini uses a different format - combine system prompt with conversation
+        conversation_text = f"System Instructions: {self.system_prompt}\n\n"
+        for msg in self.history[-self.max_history * 2 :]:
+            role = "User" if msg["role"] == "user" else "Assistant"
+            conversation_text += f"{role}: {msg['content']}\n"
+        conversation_text += "Assistant:"
+
+        try:
+            # Use generate_content_async for async streaming
+            response = await self.model.generate_content_async(
+                conversation_text,
+                generation_config={
+                    "temperature": self.temperature,
+                    "max_output_tokens": self.max_tokens,
+                },
+                stream=True,
+            )
+
+            full_response = ""
+            async for chunk in response:
+                if chunk.text:
+                    full_response += chunk.text
+                    yield chunk.text
+
+            self.history.append({"role": "assistant", "content": full_response})
+
+        except Exception as e:
+            log.error(f"Gemini LLM error: {e}")
+            yield "Sorry, I had trouble processing that."
+
+
+# =============================================================================
 # VOICE BOT - Main Orchestrator
 # =============================================================================
 
@@ -894,10 +1004,8 @@ class VoiceBot:
             endpointing_ms=config.vad_silence_ms,
         )
 
-        self.llm = GroqLLMProvider(
-            api_key=config.groq_api_key,
-            temperature=config.temperature,
-        )
+        # Initialize LLM provider based on config
+        self.llm = self._create_llm_provider(config)
 
         # Set system prompt
         if config.system_prompt:
@@ -976,6 +1084,39 @@ class VoiceBot:
                 voice=voice,
                 rate=config.speed,
                 pitch=config.pitch,
+            )
+
+    def _create_llm_provider(self, config: BotConfig):
+        """Create the appropriate LLM provider based on config.
+
+        Supports:
+        - groq: Groq LLM (Llama models) - fast inference
+        - gemini: Google Gemini - multimodal capabilities
+        """
+        provider = config.llm_provider.lower() if config.llm_provider else "groq"
+
+        if provider == "gemini":
+            if not config.gemini_api_key:
+                log.warning(
+                    "Gemini LLM requested but no API key provided. Falling back to Groq."
+                )
+                return GroqLLMProvider(
+                    api_key=config.groq_api_key,
+                    temperature=config.temperature,
+                )
+
+            log.info("Using Gemini LLM provider")
+            return GeminiLLMProvider(
+                api_key=config.gemini_api_key,
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+            )
+        else:
+            # Default to Groq
+            log.info("Using Groq LLM provider")
+            return GroqLLMProvider(
+                api_key=config.groq_api_key,
+                temperature=config.temperature,
             )
 
     def _default_prompt(self) -> str:

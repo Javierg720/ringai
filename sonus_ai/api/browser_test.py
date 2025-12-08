@@ -42,7 +42,8 @@ class BrowserTestSession:
 
         # Components
         self.tts: Optional[EdgeTTSProvider] = None
-        self.groq_client = None
+        self.llm_client = None  # Can be Groq or Gemini
+        self.llm_provider = "groq"  # "groq" or "gemini"
         self.system_prompt = ""
         self.conversation_history = []
         self.temperature = 0.7
@@ -66,6 +67,7 @@ class BrowserTestSession:
         speed = agent.get("speed", 1.0)
         pitch = agent.get("pitch", 1.0)
         self.temperature = agent.get("temperature", 0.7)
+        self.llm_provider = agent.get("llm_provider", "groq")
 
         # Get and process system prompt
         self.system_prompt = agent.get("prompt", "You are a helpful assistant.")
@@ -107,18 +109,28 @@ class BrowserTestSession:
             else:
                 self.tts = EdgeTTSProvider(voice=voice_model, rate=speed, pitch=pitch)
 
-            # Initialize LLM client with DEDICATED API KEY for web widget
-            # This keeps the widget separate from main dialer usage
-            from groq import AsyncGroq
-
-            # Use config for API key - falls back to GROQ_API_KEY if WIDGET_GROQ_API_KEY not set
+            # Initialize LLM client based on provider
             cfg = get_config()
-            api_key = cfg.WIDGET_GROQ_API_KEY or cfg.GROQ_API_KEY
-            if not api_key:
-                raise ValueError(
-                    "No GROQ API key configured. Set WIDGET_GROQ_API_KEY or GROQ_API_KEY in environment."
-                )
-            self.groq_client = AsyncGroq(api_key=api_key)
+
+            if self.llm_provider == "gemini" and cfg.GEMINI_API_KEY:
+                # Use Google Gemini
+                import google.generativeai as genai
+
+                genai.configure(api_key=cfg.GEMINI_API_KEY)
+                self.llm_client = genai.GenerativeModel("gemini-2.0-flash")
+                logger.info(f"Using Gemini LLM for browser test")
+            else:
+                # Default to Groq
+                from groq import AsyncGroq
+
+                api_key = cfg.WIDGET_GROQ_API_KEY or cfg.GROQ_API_KEY
+                if not api_key:
+                    raise ValueError(
+                        "No GROQ API key configured. Set WIDGET_GROQ_API_KEY or GROQ_API_KEY in environment."
+                    )
+                self.llm_client = AsyncGroq(api_key=api_key)
+                self.llm_provider = "groq"  # Ensure it's set to groq if fallback
+                logger.info(f"Using Groq LLM for browser test")
 
             logger.info(
                 f"Browser test session {self.session_id} initialized for agent '{self.agent_name}'"
@@ -177,32 +189,50 @@ class BrowserTestSession:
             logger.error(f"Error sending audio to browser: {e}")
 
     async def get_llm_response(self, user_message: str) -> str:
-        """Get response from LLM."""
-        if not self.groq_client:
+        """Get response from LLM (Groq or Gemini)."""
+        if not self.llm_client:
             return "Sorry, I'm not configured properly."
 
         # Normal conversation
         self.conversation_history.append({"role": "user", "content": user_message})
 
-        messages = [{"role": "system", "content": self.system_prompt}]
-        # Keep last 10 turns
-        messages.extend(self.conversation_history[-20:])
-
         try:
-            response = await self.groq_client.chat.completions.create(
-                messages=messages,
-                model="meta-llama/llama-4-scout-17b-16e-instruct",
-                temperature=self.temperature,
-            )
+            if self.llm_provider == "gemini":
+                # Gemini uses a different API format
+                # Build conversation prompt
+                conversation_text = f"System Instructions: {self.system_prompt}\n\n"
+                for msg in self.conversation_history[-20:]:
+                    role = "User" if msg["role"] == "user" else "Assistant"
+                    conversation_text += f"{role}: {msg['content']}\n"
+                conversation_text += "Assistant:"
 
-            bot_response = response.choices[0].message.content
+                response = await self.llm_client.generate_content_async(
+                    conversation_text,
+                    generation_config={
+                        "temperature": self.temperature,
+                        "max_output_tokens": 150,
+                    },
+                )
+                bot_response = response.text
+            else:
+                # Groq API
+                messages = [{"role": "system", "content": self.system_prompt}]
+                messages.extend(self.conversation_history[-20:])
+
+                response = await self.llm_client.chat.completions.create(
+                    messages=messages,
+                    model="meta-llama/llama-4-scout-17b-16e-instruct",
+                    temperature=self.temperature,
+                )
+                bot_response = response.choices[0].message.content
+
             self.conversation_history.append(
                 {"role": "assistant", "content": bot_response}
             )
-            return bot_response
+            return bot_response or "Sorry, I didn't get a response."
 
         except Exception as e:
-            logger.error(f"LLM error: {e}")
+            logger.error(f"LLM error ({self.llm_provider}): {e}")
             return "Sorry, I had trouble processing that."
 
     async def speak(self, text: str):

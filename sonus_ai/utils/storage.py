@@ -57,6 +57,7 @@ ALLOWED_AGENT_FIELDS: FrozenSet[str] = frozenset(
         "temperature",
         "interrupt_sensitivity",
         "vm_message",
+        "llm_provider",
     }
 )
 
@@ -298,9 +299,18 @@ class DatabaseManager:
                     temperature REAL DEFAULT 0.7,
                     interrupt_sensitivity REAL DEFAULT 0.5,
                     vm_message TEXT,
+                    llm_provider TEXT DEFAULT 'groq',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Add llm_provider column if it doesn't exist (migration)
+            try:
+                cursor.execute(
+                    "ALTER TABLE agents ADD COLUMN llm_provider TEXT DEFAULT 'groq'"
+                )
+            except sqlite3.OperationalError:
+                pass
 
             # DNC (Do Not Call) list table
             cursor.execute("""
@@ -862,6 +872,7 @@ class DatabaseManager:
         temperature: float = 0.7,
         interrupt_sensitivity: float = 0.5,
         vm_message: Optional[str] = None,
+        llm_provider: str = "groq",
     ) -> Optional[int]:
         """Create a new agent.
 
@@ -874,6 +885,7 @@ class DatabaseManager:
             temperature: LLM temperature
             interrupt_sensitivity: Interrupt detection sensitivity
             vm_message: Voicemail message
+            llm_provider: LLM provider (groq, gemini)
 
         Returns:
             Agent ID if successful, None otherwise
@@ -884,8 +896,8 @@ class DatabaseManager:
                 cursor.execute(
                     """
                     INSERT INTO agents
-                    (name, prompt, voice_model, speed, pitch, temperature, interrupt_sensitivity, vm_message)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (name, prompt, voice_model, speed, pitch, temperature, interrupt_sensitivity, vm_message, llm_provider)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
                         name,
@@ -896,6 +908,7 @@ class DatabaseManager:
                         temperature,
                         interrupt_sensitivity,
                         vm_message,
+                        llm_provider,
                     ),
                 )
                 return cursor.lastrowid

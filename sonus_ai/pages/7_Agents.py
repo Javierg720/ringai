@@ -253,6 +253,7 @@ if agents:
                         temperature=agent.get("temperature", 0.7),
                         interrupt_sensitivity=agent.get("interrupt_sensitivity", 0.5),
                         vm_message=agent.get("vm_message"),
+                        llm_provider=agent.get("llm_provider", "groq"),
                     )
                     if new_id:
                         st.success(f"Cloned: {new_name}")
@@ -427,6 +428,24 @@ Guidelines:
             key=f"interrupt_{agent_id_str}",
         )
 
+    # LLM Provider
+    st.markdown("#### LLM Provider")
+    llm_options = {
+        "groq": "Groq (Llama 4) - Fast & Free",
+        "gemini": "Google Gemini 2.0 Flash - Smart & Fast",
+    }
+    current_llm = agent_data.get("llm_provider", "groq") if agent_data else "groq"
+    llm_provider = st.selectbox(
+        "LLM Provider",
+        options=list(llm_options.keys()),
+        format_func=lambda x: llm_options[x],
+        index=list(llm_options.keys()).index(current_llm)
+        if current_llm in llm_options
+        else 0,
+        key=f"llm_{agent_id_str}",
+        help="Choose the AI model that powers conversations",
+    )
+
     # Voicemail
     st.markdown("#### Voicemail Message")
     vm_message = st.text_area(
@@ -482,6 +501,7 @@ if submitted:
                 temperature=temperature,
                 interrupt_sensitivity=interrupt_sensitivity,
                 vm_message=vm_message.strip() if vm_message else None,
+                llm_provider=llm_provider,
             )
             if success:
                 st.session_state.save_success_msg = f"✓ Saved: {name}"
@@ -504,6 +524,7 @@ if submitted:
                 temperature=temperature,
                 interrupt_sensitivity=interrupt_sensitivity,
                 vm_message=vm_message.strip() if vm_message else None,
+                llm_provider=llm_provider,
             )
             if agent_id:
                 st.session_state.save_success_msg = f"✓ Created: {name}"
