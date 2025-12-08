@@ -259,6 +259,8 @@ class MediaStreamHandler:
         lead_name: str = None,
         call_type: str = "human",
         to_number: str = None,
+        lead_id: str = None,
+        campaign_id: str = None,
     ):
         self.websocket = websocket
         self.call_sid = call_sid
@@ -268,6 +270,9 @@ class MediaStreamHandler:
             call_type  # "human" or "voicemail" - controls if SMS can be sent
         )
         self.to_number = to_number  # Destination phone number for SMS
+        self.lead_id = lead_id  # For call history
+        self.campaign_id = campaign_id  # For call history
+        self.call_start_time = None  # Track call duration
         self.bot: Optional[VoiceBot] = None
         self.stream_sid: Optional[str] = None
         self.is_active = False
@@ -398,6 +403,7 @@ class MediaStreamHandler:
         import time
 
         start_time = time.time()
+        self.call_start_time = time.time()  # Track for call duration
 
         start_data = message.get("start", {})
         self.stream_sid = start_data.get("streamSid")
@@ -733,6 +739,9 @@ class MediaStreamHandler:
         """
         self.is_active = False  # Stop keepalive loop
 
+        # Save call history before cleanup
+        await self._save_call_history()
+
         # FIRST: Remove from active calls manager to prevent memory leak
         # This MUST happen before any other cleanup that could fail
         if self._registered_in_manager:
@@ -775,6 +784,59 @@ class MediaStreamHandler:
             finally:
                 self.bot = None
 
+    async def _save_call_history(self):
+        """Save call history to database."""
+        try:
+            if not self.bot:
+                logger.warning(f"No bot to save call history for {self.call_sid}")
+                return
+
+            # Calculate duration
+            duration = 0
+            if self.call_start_time:
+                duration = int(time.time() - self.call_start_time)
+
+            # Build transcript from conversation
+            transcript = ""
+            if hasattr(self.bot, "conversation") and self.bot.conversation:
+                transcript_lines = []
+                for turn in self.bot.conversation:
+                    speaker = "Customer" if turn.speaker == "human" else "Agent"
+                    transcript_lines.append(f"{speaker}: {turn.text}")
+                transcript = "\n".join(transcript_lines)
+
+            # Determine disposition based on conversation
+            disposition = "answered"
+            if not transcript:
+                disposition = "no_conversation"
+            elif duration < 10:
+                disposition = "short_call"
+
+            # Save to database
+            from utils.storage import get_db
+
+            db = get_db()
+
+            record_id = db.create_call_record(
+                lead_id=int(self.lead_id) if self.lead_id else None,
+                campaign_id=int(self.campaign_id) if self.campaign_id else None,
+                bot_id=int(self.agent_id) if self.agent_id else None,
+                phone=self.to_number or "",
+                duration=duration,
+                disposition=disposition,
+                recording_path=None,  # TODO: Add recording support
+                transcript=transcript,
+            )
+
+            logger.info(
+                f"Saved call history for {self.call_sid}: "
+                f"record_id={record_id}, duration={duration}s, "
+                f"transcript_len={len(transcript)}, disposition={disposition}"
+            )
+
+        except Exception as e:
+            logger.error(f"Error saving call history for {self.call_sid}: {e}")
+
     async def process_message(self, message: dict):
         """
         Process incoming SignalWire message.
@@ -801,6 +863,8 @@ async def media_stream_endpoint(
     lead_name: str = None,
     call_type: str = "human",
     to_number: str = None,
+    lead_id: str = None,
+    campaign_id: str = None,
 ):
     """
     WebSocket endpoint for SignalWire media stream.
@@ -812,10 +876,13 @@ async def media_stream_endpoint(
         lead_name: Optional lead name for prompt variables
         call_type: "human" or "voicemail" - controls if SMS links can be sent
         to_number: Destination phone number for SMS
+        lead_id: Optional lead ID for call history
+        campaign_id: Optional campaign ID for call history
     """
     await websocket.accept()
     logger.info(
-        f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, call_type={call_type}, to_number={to_number}"
+        f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, "
+        f"call_type={call_type}, to_number={to_number}, lead_id={lead_id}, campaign_id={campaign_id}"
     )
 
     handler = MediaStreamHandler(
@@ -825,6 +892,8 @@ async def media_stream_endpoint(
         lead_name=lead_name,
         call_type=call_type,
         to_number=to_number,
+        lead_id=lead_id,
+        campaign_id=campaign_id,
     )
 
     try:

@@ -322,7 +322,7 @@ async def voice_outbound(request: Request) -> Response:
         # Get variables from URL query parameters (passed during originate)
         query_params = dict(request.query_params)
         agent_id = query_params.get("agent_id")
-        lead_id = query_params.get("lead_id")
+        lead_id = query_params.get("LEAD_ID") or query_params.get("lead_id")
         lead_name = query_params.get("lead_name", "")
         first_name = query_params.get("first_name", "")
         business_name = query_params.get("business_name", "")
@@ -382,6 +382,14 @@ async def voice_outbound(request: Request) -> Response:
                 stream_params.append(f"lead_name={quote(lead_name)}")
             if to_number:
                 stream_params.append(f"to_number={quote(to_number)}")  # For SMS
+            if lead_id:
+                stream_params.append(f"lead_id={lead_id}")  # For call history
+            # Get campaign_id from query params
+            campaign_id = query_params.get("CAMPAIGN_ID") or query_params.get(
+                "campaign_id"
+            )
+            if campaign_id:
+                stream_params.append(f"campaign_id={campaign_id}")  # For call history
             stream_params.append("call_type=human")  # Mark as human for SMS eligibility
 
             if stream_params:
