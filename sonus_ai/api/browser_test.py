@@ -17,6 +17,7 @@ from fastapi.websockets import WebSocketState
 from pydantic import BaseModel
 
 from core.tts.edge_tts_provider import EdgeTTSProvider
+from core.tts.gemini_tts_provider import GeminiTTSProvider
 from utils.storage import get_db
 from utils.config import get_config
 
@@ -84,8 +85,27 @@ class BrowserTestSession:
         )
 
         try:
-            # Initialize TTS - Use Ava voice for best quality
-            self.tts = EdgeTTSProvider(voice=voice_model, rate=speed, pitch=pitch)
+            # Initialize TTS - Use Gemini for gemini-* voices, Edge TTS for others
+            if voice_model.startswith("gemini-"):
+                # Extract Gemini voice name (remove 'gemini-' prefix)
+                gemini_voice = voice_model[7:]
+                cfg = get_config()
+                if cfg.GEMINI_API_KEY:
+                    self.tts = GeminiTTSProvider(
+                        api_key=cfg.GEMINI_API_KEY,
+                        voice=gemini_voice,
+                        rate=speed,
+                    )
+                    logger.info(f"Using Gemini TTS with voice: {gemini_voice}")
+                else:
+                    logger.warning(
+                        "Gemini voice requested but no API key, falling back to Edge TTS"
+                    )
+                    self.tts = EdgeTTSProvider(
+                        voice="en-US-AvaNeural", rate=speed, pitch=pitch
+                    )
+            else:
+                self.tts = EdgeTTSProvider(voice=voice_model, rate=speed, pitch=pitch)
 
             # Initialize LLM client with DEDICATED API KEY for web widget
             # This keeps the widget separate from main dialer usage
