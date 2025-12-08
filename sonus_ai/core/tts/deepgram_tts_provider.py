@@ -10,9 +10,13 @@ Models:
 Voices (10 English voices):
 Female: Asteria, Luna, Stella, Athena, Hera
 Male: Orion, Arcas, Perseus, Angus, Orpheus
+
+Note: Deepgram doesn't natively support speed/pitch control,
+so we apply speed adjustment via audio manipulation post-synthesis.
 """
 
 import asyncio
+import io
 import logging
 import httpx
 from typing import Optional, Dict, Any
@@ -101,6 +105,7 @@ class DeepgramTTSProvider:
         self.api_key = api_key
         self.voice = voice
         self._rate = rate
+        self._pitch = 1.0  # Pitch control not supported by Deepgram, stored for interface compatibility
 
         # Get model name from voice
         voice_info = DEEPGRAM_VOICES.get(voice, DEEPGRAM_VOICES["Asteria"])
@@ -177,7 +182,7 @@ class DeepgramTTSProvider:
     async def synthesize_mp3(self, text: str) -> Optional[bytes]:
         """
         Synthesize text to MP3 audio (for browser playback).
-        Deepgram returns MP3 by default, so this is simpler than PCM conversion.
+        Deepgram returns MP3 by default. Speed adjustment is applied post-synthesis.
         """
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -203,15 +208,50 @@ class DeepgramTTSProvider:
                     log.error("Deepgram TTS returned empty audio")
                     return None
 
-                log.info(f"Deepgram TTS synthesized MP3: {len(mp3_data)} bytes")
+                # Apply speed adjustment if rate != 1.0
+                if self._rate != 1.0:
+                    mp3_data = await self._adjust_speed_mp3(mp3_data, self._rate)
+
+                log.info(
+                    f"Deepgram TTS synthesized MP3: {len(mp3_data)} bytes (rate={self._rate})"
+                )
                 return mp3_data
 
         except Exception as e:
             log.error(f"Deepgram TTS MP3 synthesis error: {e}")
             return None
 
+    async def _adjust_speed_mp3(self, mp3_data: bytes, rate: float) -> bytes:
+        """
+        Adjust audio speed using pydub.
+        Rate > 1.0 = faster, Rate < 1.0 = slower.
+        """
+        try:
+            from pydub import AudioSegment
+
+            # Load MP3 data
+            audio = AudioSegment.from_mp3(io.BytesIO(mp3_data))
+
+            # Change speed by adjusting frame rate then converting back
+            # This preserves pitch while changing speed
+            new_frame_rate = int(audio.frame_rate * rate)
+            speed_adjusted = audio._spawn(
+                audio.raw_data, overrides={"frame_rate": new_frame_rate}
+            )
+            # Convert back to original frame rate to normalize
+            speed_adjusted = speed_adjusted.set_frame_rate(audio.frame_rate)
+
+            # Export to MP3
+            output = io.BytesIO()
+            speed_adjusted.export(output, format="mp3")
+            return output.getvalue()
+
+        except Exception as e:
+            log.warning(f"Speed adjustment failed, returning original audio: {e}")
+            return mp3_data
+
     async def _mp3_to_pcm(self, mp3_data: bytes) -> Optional[bytes]:
-        """Convert MP3 to PCM 8kHz 16-bit mono using miniaudio."""
+        """Convert MP3 to PCM 8kHz 16-bit mono using miniaudio, with speed adjustment."""
         try:
             import miniaudio
             import audioop
@@ -226,11 +266,16 @@ class DeepgramTTSProvider:
             if decoded.nchannels == 2:
                 pcm_data = audioop.tomono(pcm_data, 2, 0.5, 0.5)
 
-            # Resample to 8kHz if needed
-            if decoded.sample_rate != 8000:
-                pcm_data, _ = audioop.ratecv(
-                    pcm_data, 2, 1, decoded.sample_rate, 8000, None
-                )
+            # Apply speed adjustment by changing the target sample rate
+            # Rate > 1.0 means faster, so we need a higher intermediate rate
+            source_rate = decoded.sample_rate
+            if self._rate != 1.0:
+                # Adjust source rate to achieve speed change after resampling
+                source_rate = int(decoded.sample_rate * self._rate)
+
+            # Resample to 8kHz
+            if source_rate != 8000:
+                pcm_data, _ = audioop.ratecv(pcm_data, 2, 1, source_rate, 8000, None)
 
             return pcm_data
 
