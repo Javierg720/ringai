@@ -30,7 +30,7 @@ MAX_CALL_DURATIONS = 1000  # Keep last 1000 call durations
 MAX_CALL_FREQUENCY_ENTRIES = 100  # Max entries per phone in frequency tracker
 
 # Retry configuration
-DEFAULT_MAX_RETRY_ATTEMPTS = 3
+DEFAULT_MAX_RETRY_ATTEMPTS = 2
 RETRY_BASE_SECONDS = 60  # 1 minute base for exponential backoff
 RETRY_MAX_SECONDS = 3600  # 1 hour max backoff
 
@@ -1334,31 +1334,56 @@ class PredictiveDialer:
         log.info("Stats loop stopped")
 
     async def _monitor_loop(self):
-        """Background task to monitor bot health"""
+        """Background task to monitor bot health and sync with actual call status"""
         log.info("Monitor loop started")
 
         while not self.shutdown_event.is_set():
             try:
                 current_time = datetime.now()
 
-                # Check for stuck bots
+                # Get actual active calls from SignalWire
+                active_call_sids = set()
+                try:
+                    from core.signalwire_manager import get_signalwire_manager
+
+                    sw_manager = get_signalwire_manager()
+                    active_call_sids = set(sw_manager.list_active_calls())
+                except Exception as e:
+                    log.debug(f"Could not get active calls from SignalWire: {e}")
+
+                # Check for stuck bots and sync state
                 for bot in self.bots.values():
                     time_since_activity = (
                         current_time - bot.last_activity
                     ).total_seconds()
 
-                    # If bot hasn't had activity in 5 minutes, reset it
-                    if time_since_activity > 300:
+                    # If bot is in a call state but call is not in SignalWire, reset it
+                    if bot.state in [
+                        BotState.TALKING,
+                        BotState.RINGING,
+                        BotState.DIALING,
+                    ]:
+                        # Check if call is still active (give 60 seconds grace period)
+                        if time_since_activity > 60 and not active_call_sids:
+                            log.info(
+                                f"Bot {bot.bot_id} call appears complete, resetting to IDLE"
+                            )
+                            await self._wrapup_call(bot, "completed")
+                            bot.state = BotState.IDLE
+                            bot.last_activity = datetime.now()
+
+                    # If bot hasn't had activity in 5 minutes, force reset
+                    elif time_since_activity > 300:
                         log.warning(f"Bot {bot.bot_id} appears stuck, resetting")
                         bot.state = BotState.ERROR
 
-                await asyncio.sleep(30)  # Check every 30 seconds
+                await asyncio.sleep(10)  # Check every 10 seconds for faster recovery
 
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 log.error(f"Error in monitor loop: {e}")
-                await asyncio.sleep(30)
+                await asyncio.sleep(10)
 
         log.info("Monitor loop stopped")
 
