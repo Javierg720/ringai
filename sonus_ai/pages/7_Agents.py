@@ -50,44 +50,24 @@ EDGE_VOICES = {
     "en-US-RogerNeural": "Roger (Male) - Warm",
 }
 
-# Gemini TTS voices - Google's latest high-quality voices
-GEMINI_VOICES = {
-    # Female voices - Best sellers first
-    "gemini-Kore": "Gemini: Kore (Female) - Clear & Natural - BEST",
-    "gemini-Aoede": "Gemini: Aoede (Female) - Warm & Friendly",
-    "gemini-Achernar": "Gemini: Achernar (Female) - Professional",
-    "gemini-Callirrhoe": "Gemini: Callirrhoe (Female) - Conversational",
-    "gemini-Leda": "Gemini: Leda (Female) - Bright",
-    "gemini-Zephyr": "Gemini: Zephyr (Female) - Gentle",
-    "gemini-Autonoe": "Gemini: Autonoe (Female) - Confident",
-    "gemini-Despina": "Gemini: Despina (Female) - Energetic",
-    "gemini-Erinome": "Gemini: Erinome (Female) - Calm",
-    "gemini-Gacrux": "Gemini: Gacrux (Female) - Authoritative",
-    "gemini-Laomedeia": "Gemini: Laomedeia (Female) - Soft",
-    "gemini-Pulcherrima": "Gemini: Pulcherrima (Female) - Elegant",
-    "gemini-Sulafat": "Gemini: Sulafat (Female) - Soothing",
-    "gemini-Vindemiatrix": "Gemini: Vindemiatrix (Female) - Articulate",
-    # Male voices - Best sellers first
-    "gemini-Charon": "Gemini: Charon (Male) - Deep & Professional - BEST",
-    "gemini-Achird": "Gemini: Achird (Male) - Warm",
-    "gemini-Algenib": "Gemini: Algenib (Male) - Clear",
-    "gemini-Algieba": "Gemini: Algieba (Male) - Confident",
-    "gemini-Alnilam": "Gemini: Alnilam (Male) - Strong",
-    "gemini-Enceladus": "Gemini: Enceladus (Male) - Friendly",
-    "gemini-Fenrir": "Gemini: Fenrir (Male) - Bold",
-    "gemini-Iapetus": "Gemini: Iapetus (Male) - Calm",
-    "gemini-Orus": "Gemini: Orus (Male) - Energetic",
-    "gemini-Puck": "Gemini: Puck (Male) - Playful",
-    "gemini-Rasalgethi": "Gemini: Rasalgethi (Male) - Authoritative",
-    "gemini-Sadachbia": "Gemini: Sadachbia (Male) - Soft",
-    "gemini-Sadaltager": "Gemini: Sadaltager (Male) - Steady",
-    "gemini-Schedar": "Gemini: Schedar (Male) - Rich",
-    "gemini-Umbriel": "Gemini: Umbriel (Male) - Mellow",
-    "gemini-Zubenelgenubi": "Gemini: Zubenelgenubi (Male) - Deep",
+# Deepgram Aura TTS voices - Low latency, high quality
+DEEPGRAM_VOICES = {
+    # Female voices
+    "deepgram-Asteria": "Deepgram: Asteria (Female) - Warm & Professional - BEST",
+    "deepgram-Luna": "Deepgram: Luna (Female) - Soft & Gentle",
+    "deepgram-Stella": "Deepgram: Stella (Female) - Clear & Bright",
+    "deepgram-Athena": "Deepgram: Athena (Female) - Confident & Strong",
+    "deepgram-Hera": "Deepgram: Hera (Female) - Authoritative",
+    # Male voices
+    "deepgram-Orion": "Deepgram: Orion (Male) - Deep & Professional - BEST",
+    "deepgram-Arcas": "Deepgram: Arcas (Male) - Warm & Friendly",
+    "deepgram-Perseus": "Deepgram: Perseus (Male) - Clear & Articulate",
+    "deepgram-Angus": "Deepgram: Angus (Male) - Casual & Relaxed",
+    "deepgram-Orpheus": "Deepgram: Orpheus (Male) - Smooth & Calm",
 }
 
 # Combined voice options for UI
-ALL_VOICES = {**EDGE_VOICES, **GEMINI_VOICES}
+ALL_VOICES = {**EDGE_VOICES, **DEEPGRAM_VOICES}
 
 # ============================================================================
 # HELPER FUNCTIONS
@@ -97,203 +77,68 @@ ALL_VOICES = {**EDGE_VOICES, **GEMINI_VOICES}
 from typing import Optional
 
 
-def generate_test_audio_gemini(voice_model: str, text: str) -> Optional[bytes]:
-    """Generate test audio using Gemini TTS API."""
+def generate_test_audio_deepgram(voice_model: str, text: str) -> Optional[bytes]:
+    """Generate test audio using Deepgram TTS API."""
     import httpx
-    import base64
 
-    # Get Gemini API key from config
+    # Get Deepgram API key from config
     config = get_config()
-    api_key = config.GEMINI_API_KEY
+    api_key = config.DEEPGRAM_API_KEY
 
     if not api_key:
-        st.error("Gemini API key not configured")
+        st.error("Deepgram API key not configured")
         return None
 
-    # Extract voice name (remove 'gemini-' prefix)
-    voice_name = voice_model[7:] if voice_model.startswith("gemini-") else voice_model
+    # Extract voice name (remove 'deepgram-' prefix)
+    voice_name = voice_model[9:] if voice_model.startswith("deepgram-") else voice_model
+
+    # Map voice name to Deepgram model
+    voice_models = {
+        "Asteria": "aura-asteria-en",
+        "Luna": "aura-luna-en",
+        "Stella": "aura-stella-en",
+        "Athena": "aura-athena-en",
+        "Hera": "aura-hera-en",
+        "Orion": "aura-orion-en",
+        "Arcas": "aura-arcas-en",
+        "Perseus": "aura-perseus-en",
+        "Angus": "aura-angus-en",
+        "Orpheus": "aura-orpheus-en",
+    }
+    model = voice_models.get(voice_name, "aura-asteria-en")
 
     try:
-        # Gemini TTS API endpoint - using the correct TTS model
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
-
-        payload = {
-            "contents": [{"parts": [{"text": text}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
-                },
-            },
-        }
-
         response = httpx.post(
-            url,
-            params={"key": api_key},
-            json=payload,
-            headers={"Content-Type": "application/json"},
-            timeout=60.0,  # Increased timeout for TTS generation
+            f"https://api.deepgram.com/v1/speak?model={model}",
+            json={"text": text},
+            headers={
+                "Authorization": f"Token {api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=30.0,
         )
 
         if response.status_code == 200:
-            data = response.json()
-            # Extract audio from response
-            try:
-                audio_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"][
-                    "data"
-                ]
-                audio_data = base64.b64decode(audio_b64)
-
-                # Convert PCM (16-bit signed, 24kHz, mono) to MP3 using ffmpeg
-                import subprocess
-
-                process = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-f",
-                        "s16le",
-                        "-ar",
-                        "24000",
-                        "-ac",
-                        "1",
-                        "-i",
-                        "pipe:0",
-                        "-f",
-                        "mp3",
-                        "-b:a",
-                        "128k",
-                        "pipe:1",
-                    ],
-                    input=audio_data,
-                    capture_output=True,
-                )
-                if process.returncode == 0 and process.stdout:
-                    return process.stdout
-                else:
-                    # Fallback: return raw PCM wrapped as WAV
-                    import struct
-
-                    sample_rate = 24000
-                    num_channels = 1
-                    bits_per_sample = 16
-                    byte_rate = sample_rate * num_channels * bits_per_sample // 8
-                    block_align = num_channels * bits_per_sample // 8
-                    data_size = len(audio_data)
-
-                    wav_header = struct.pack(
-                        "<4sI4s4sIHHIIHH4sI",
-                        b"RIFF",
-                        36 + data_size,
-                        b"WAVE",
-                        b"fmt ",
-                        16,
-                        1,
-                        num_channels,
-                        sample_rate,
-                        byte_rate,
-                        block_align,
-                        bits_per_sample,
-                        b"data",
-                        data_size,
-                    )
-                    return wav_header + audio_data
-            except (KeyError, IndexError) as e:
-                st.error(f"Failed to extract audio from Gemini response: {e}")
-                return None
+            return response.content  # Returns MP3
         else:
             st.error(
-                f"Gemini TTS error: {response.status_code} - {response.text[:200]}"
+                f"Deepgram TTS error: {response.status_code} - {response.text[:200]}"
             )
             return None
     except Exception as e:
-        st.error(f"Gemini TTS error: {e}")
-    return None
-
-    # Extract voice name (remove 'gemini-' prefix)
-    voice_name = voice_model[7:] if voice_model.startswith("gemini-") else voice_model
-
-    try:
-        # Gemini TTS API endpoint - using the correct TTS model
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
-
-        payload = {
-            "contents": [{"parts": [{"text": text}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
-                },
-            },
-        }
-
-        response = httpx.post(
-            url,
-            params={"key": api_key},
-            json=payload,
-            headers={"Content-Type": "application/json"},
-            timeout=60.0,  # Increased timeout for TTS generation
-        )
-
-        if response.status_code == 200:
-            data = response.json()
-            # Extract audio from response
-            try:
-                audio_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"][
-                    "data"
-                ]
-                audio_data = base64.b64decode(audio_b64)
-
-                # Convert PCM to MP3 using ffmpeg (Gemini returns PCM)
-                import subprocess
-
-                process = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-f",
-                        "s16le",
-                        "-ar",
-                        "24000",
-                        "-ac",
-                        "1",
-                        "-i",
-                        "pipe:0",
-                        "-f",
-                        "mp3",
-                        "-q:a",
-                        "2",
-                        "pipe:1",
-                    ],
-                    input=audio_data,
-                    capture_output=True,
-                )
-                if process.returncode == 0:
-                    return process.stdout
-                else:
-                    st.error(f"Audio conversion error")
-                    return None
-            except (KeyError, IndexError) as e:
-                st.error(f"Failed to extract audio from Gemini response: {e}")
-                return None
-        else:
-            st.error(
-                f"Gemini TTS error: {response.status_code} - {response.text[:200]}"
-            )
-            return None
-    except Exception as e:
-        st.error(f"Gemini TTS error: {e}")
+        st.error(f"Deepgram TTS error: {e}")
     return None
 
 
 def generate_test_audio(
     voice_model: str, text: str = TEST_VOICE_PHRASE
 ) -> Optional[bytes]:
-    """Generate test audio using Edge TTS or Gemini TTS API."""
+    """Generate test audio using Edge TTS or Deepgram TTS API."""
     import httpx
 
-    # Use Gemini TTS for Gemini voices
-    if voice_model.startswith("gemini-"):
-        return generate_test_audio_gemini(voice_model, text)
+    # Use Deepgram TTS for Deepgram voices
+    if voice_model.startswith("deepgram-"):
+        return generate_test_audio_deepgram(voice_model, text)
 
     # Edge TTS for other voices
     tts_url = f"{API_BASE_URL}/tts/v1/audio/speech"

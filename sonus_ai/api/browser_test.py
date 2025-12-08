@@ -17,7 +17,7 @@ from fastapi.websockets import WebSocketState
 from pydantic import BaseModel
 
 from core.tts.edge_tts_provider import EdgeTTSProvider
-from core.tts.gemini_tts_provider import GeminiTTSProvider
+from core.tts.deepgram_tts_provider import DeepgramTTSProvider
 from utils.storage import get_db
 from utils.config import get_config
 
@@ -85,21 +85,21 @@ class BrowserTestSession:
         )
 
         try:
-            # Initialize TTS - Use Gemini for gemini-* voices, Edge TTS for others
-            if voice_model.startswith("gemini-"):
-                # Extract Gemini voice name (remove 'gemini-' prefix)
-                gemini_voice = voice_model[7:]
+            # Initialize TTS - Use Deepgram for deepgram-* voices, Edge TTS for others
+            if voice_model.startswith("deepgram-"):
+                # Extract Deepgram voice name (remove 'deepgram-' prefix)
+                deepgram_voice = voice_model[9:]
                 cfg = get_config()
-                if cfg.GEMINI_API_KEY:
-                    self.tts = GeminiTTSProvider(
-                        api_key=cfg.GEMINI_API_KEY,
-                        voice=gemini_voice,
+                if cfg.DEEPGRAM_API_KEY:
+                    self.tts = DeepgramTTSProvider(
+                        api_key=cfg.DEEPGRAM_API_KEY,
+                        voice=deepgram_voice,
                         rate=speed,
                     )
-                    logger.info(f"Using Gemini TTS with voice: {gemini_voice}")
+                    logger.info(f"Using Deepgram TTS with voice: {deepgram_voice}")
                 else:
                     logger.warning(
-                        "Gemini voice requested but no API key, falling back to Edge TTS"
+                        "Deepgram voice requested but no API key, falling back to Edge TTS"
                     )
                     self.tts = EdgeTTSProvider(
                         voice="en-US-AvaNeural", rate=speed, pitch=pitch

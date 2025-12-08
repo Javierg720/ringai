@@ -24,18 +24,18 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 # Note: MemoryManager removed - training mode functionality deprecated
 # Agents are now edited via the UI, not via voice commands
 
-# Gemini TTS support - lazy imported to avoid circular imports
-_gemini_tts_provider_class = None
+# Deepgram TTS support - lazy imported to avoid circular imports
+_deepgram_tts_provider_class = None
 
 
-def _get_gemini_tts_class():
-    """Lazy load Gemini TTS provider to avoid circular imports."""
-    global _gemini_tts_provider_class
-    if _gemini_tts_provider_class is None:
-        from core.tts.gemini_tts_provider import GeminiTTSProvider, GEMINI_VOICES
+def _get_deepgram_tts_class():
+    """Lazy load Deepgram TTS provider to avoid circular imports."""
+    global _deepgram_tts_provider_class
+    if _deepgram_tts_provider_class is None:
+        from core.tts.deepgram_tts_provider import DeepgramTTSProvider, DEEPGRAM_VOICES
 
-        _gemini_tts_provider_class = (GeminiTTSProvider, GEMINI_VOICES)
-    return _gemini_tts_provider_class
+        _deepgram_tts_provider_class = (DeepgramTTSProvider, DEEPGRAM_VOICES)
+    return _deepgram_tts_provider_class
 
 
 # =============================================================================
@@ -266,8 +266,8 @@ class BotConfig:
     speed: float = 1.0
     pitch: float = 1.0
 
-    # Gemini TTS settings (optional)
-    gemini_api_key: Optional[str] = None  # Required for Gemini voices
+    # Deepgram TTS settings (optional - uses same key as STT)
+    deepgram_tts_enabled: bool = True  # Use Deepgram for deepgram-* voices
 
     # LLM settings
     temperature: float = 0.5  # Lower for more focused, consistent responses
@@ -942,18 +942,18 @@ class VoiceBot:
     def _create_tts_provider(self, config: BotConfig):
         """Create the appropriate TTS provider based on voice selection.
 
-        Gemini voices start with 'gemini-' prefix (e.g., 'gemini-Kore').
+        Deepgram voices start with 'deepgram-' prefix (e.g., 'deepgram-Asteria').
         Edge TTS voices start with language code (e.g., 'en-US-AvaNeural').
         """
         voice = config.voice
 
-        if voice.startswith("gemini-"):
-            # Extract Gemini voice name (remove 'gemini-' prefix)
-            gemini_voice = voice[7:]  # Remove 'gemini-' prefix
+        if voice.startswith("deepgram-"):
+            # Extract Deepgram voice name (remove 'deepgram-' prefix)
+            deepgram_voice = voice[9:]  # Remove 'deepgram-' prefix
 
-            if not config.gemini_api_key:
+            if not config.deepgram_api_key:
                 log.warning(
-                    f"Gemini voice '{voice}' requested but no API key provided. Falling back to Edge TTS."
+                    f"Deepgram voice '{voice}' requested but no API key provided. Falling back to Edge TTS."
                 )
                 return EdgeTTSProvider(
                     voice="en-US-AvaNeural",
@@ -961,13 +961,13 @@ class VoiceBot:
                     pitch=config.pitch,
                 )
 
-            # Lazy load Gemini TTS provider
-            GeminiTTSProvider, GEMINI_VOICES = _get_gemini_tts_class()
+            # Lazy load Deepgram TTS provider
+            DeepgramTTSProvider, DEEPGRAM_VOICES = _get_deepgram_tts_class()
 
-            log.info(f"Using Gemini TTS with voice: {gemini_voice}")
-            return GeminiTTSProvider(
-                api_key=config.gemini_api_key,
-                voice=gemini_voice,
+            log.info(f"Using Deepgram TTS with voice: {deepgram_voice}")
+            return DeepgramTTSProvider(
+                api_key=config.deepgram_api_key,
+                voice=deepgram_voice,
                 rate=config.speed,
             )
         else:
@@ -1535,11 +1535,11 @@ class VoiceBot:
                 # Edge TTS voice
                 self.tts.set_voice(voice)
                 log.info(f"Voice set to: {voice}")
-            elif voice.startswith("gemini-"):
-                # Gemini voice - set the voice name without prefix
-                gemini_voice = voice[7:]  # Remove 'gemini-' prefix
-                self.tts.set_voice(gemini_voice)
-                log.info(f"Gemini voice set to: {gemini_voice}")
+            elif voice.startswith("deepgram-"):
+                # Deepgram voice - set the voice name without prefix
+                deepgram_voice = voice[9:]  # Remove 'deepgram-' prefix
+                self.tts.set_voice(deepgram_voice)
+                log.info(f"Deepgram voice set to: {deepgram_voice}")
 
         if "speed" in settings:
             self.tts.set_rate(settings["speed"])
@@ -1572,7 +1572,6 @@ async def create_voice_bot(
     on_state_change: Optional[Callable[[BotState], None]] = None,
     on_audio_output: Optional[Callable[[bytes], None]] = None,
     agent_settings: Optional[Dict[str, Any]] = None,
-    gemini_api_key: Optional[str] = None,
 ) -> VoiceBot:
     """
     Factory function to create a configured VoiceBot.
@@ -1580,12 +1579,11 @@ async def create_voice_bot(
     Args:
         bot_id: Unique identifier for the bot
         groq_api_key: Groq API key for LLM
-        deepgram_api_key: Deepgram API key for STT
+        deepgram_api_key: Deepgram API key for STT (also used for Deepgram TTS)
         system_prompt: Optional custom system prompt
         on_state_change: Callback for state changes
         on_audio_output: Callback to send audio to caller
         agent_settings: Optional agent settings dict
-        gemini_api_key: Optional Gemini API key for Gemini TTS voices
 
     Returns:
         Configured VoiceBot instance
@@ -1595,15 +1593,14 @@ async def create_voice_bot(
         groq_api_key=groq_api_key,
         deepgram_api_key=deepgram_api_key,
         system_prompt=system_prompt,
-        gemini_api_key=gemini_api_key,
     )
 
     # Apply agent settings to config
     if agent_settings:
         voice = agent_settings.get("voice_model")
         if voice and isinstance(voice, str):
-            # Support both Edge TTS (en-US-*) and Gemini (gemini-*) voices
-            if voice.startswith("en-US-") or voice.startswith("gemini-"):
+            # Support Edge TTS (en-US-*) and Deepgram (deepgram-*) voices
+            if voice.startswith("en-US-") or voice.startswith("deepgram-"):
                 config.voice = voice
                 log.info(f"Applied voice: {voice}")
 

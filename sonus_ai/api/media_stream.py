@@ -546,7 +546,6 @@ class MediaStreamHandler:
                 system_prompt=system_prompt,
                 on_audio_output=self._sync_audio_output,
                 agent_settings=agent_settings,
-                gemini_api_key=config.GEMINI_API_KEY if config.GEMINI_API_KEY else None,
             )
             bot_create_time = (time.time() - bot_create_start) * 1000
             logger.info(f"VoiceBot created in {bot_create_time:.0f}ms")
