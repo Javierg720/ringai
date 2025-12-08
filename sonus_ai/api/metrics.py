@@ -197,7 +197,7 @@ def track_stt_latency(latency: float):
     stt_latency_seconds.labels(worker_id=WORKER_ID).observe(latency)
 
 
-def track_llm_latency(latency: float, model: str = "llama-3.3-70b"):
+def track_llm_latency(latency: float, model: str = "qwen-32b"):
     """Record LLM response latency."""
     llm_latency_seconds.labels(worker_id=WORKER_ID, model=model).observe(latency)
 

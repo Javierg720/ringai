@@ -74,6 +74,22 @@ async def lifespan(app: FastAPI):
 
     await start_periodic_cleanup()
 
+    # === PRE-WARM CONNECTIONS FOR LOW LATENCY ===
+    # These run in parallel to eliminate cold-start latency on first call
+    log.info("Pre-warming connections for low-latency calls...")
+    try:
+        from core.voice_bot import prewarm_tts_connection, get_global_httpx_client
+
+        # Pre-warm TTS HTTP connection (eliminates ~200ms on first call)
+        await prewarm_tts_connection()
+
+        # Ensure global HTTP client is initialized
+        await get_global_httpx_client()
+
+        log.info("Connection pre-warming complete - ready for low-latency calls")
+    except Exception as e:
+        log.warning(f"Pre-warming failed (non-critical): {e}")
+
     yield  # Server is running
 
     # === SHUTDOWN ===

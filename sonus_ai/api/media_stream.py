@@ -388,8 +388,17 @@ class MediaStreamHandler:
         """
         Handle 'start' event from SignalWire.
 
-        Initializes the stream and creates a Bot instance with agent's prompt.
+        LATENCY OPTIMIZATION: Runs all initialization in parallel:
+        1. DB agent lookup (sync but fast ~5ms)
+        2. Bot creation (fast, just object init)
+        3. STT connection + greeting TTS synthesis (parallel in bot.start())
+
+        Target: <500ms from WebSocket connect to first audio byte
         """
+        import time
+
+        start_time = time.time()
+
         start_data = message.get("start", {})
         self.stream_sid = start_data.get("streamSid")
         media_format = start_data.get("mediaFormat", {})
@@ -404,9 +413,12 @@ class MediaStreamHandler:
         )
 
         # Load agent settings if agent_id is provided
+        # This is sync but fast (~5ms for SQLite)
         system_prompt = None
         initial_greeting = None
         agent_settings = {}
+        edge_voice = "en-US-AvaNeural"  # Default voice
+
         if self.agent_id:
             try:
                 from utils.storage import get_db
@@ -446,6 +458,13 @@ class MediaStreamHandler:
                         ),
                         "vm_message": agent.get("vm_message"),
                     }
+
+                    # Determine voice
+                    if agent.get("voice_model") and agent["voice_model"].startswith(
+                        "en-US-"
+                    ):
+                        edge_voice = agent["voice_model"]
+
                     logger.info(
                         f"Loaded settings from agent {agent.get('name', self.agent_id)}: speed={agent_settings['speed']}, temp={agent_settings['temperature']}"
                     )
@@ -465,12 +484,14 @@ class MediaStreamHandler:
             except Exception as e:
                 logger.error(f"Failed to load agent {self.agent_id}: {e}")
 
+        db_time = (time.time() - start_time) * 1000
+        logger.info(f"Agent lookup completed in {db_time:.0f}ms")
+
         # Create Bot instance for this call
         try:
             config = get_config()
 
             # Get Edge TTS voice from agent settings (new) or fall back to Piper path
-            edge_voice = None
             piper_model_path = config.PIPER_MODEL_PATH
 
             if agent_settings.get("voice_model"):
@@ -503,7 +524,21 @@ class MediaStreamHandler:
                 agent_settings["edge_voice"] = edge_voice
                 agent_settings["voice_model"] = edge_voice
 
-            # Create new modular VoiceBot
+            # OPTIMIZATION: Check for pre-synthesized greeting in cache
+            from core.voice_bot import get_cached_greeting
+
+            pre_synthesized_audio = None
+            if initial_greeting:
+                pre_synthesized_audio = get_cached_greeting(
+                    initial_greeting, edge_voice, self.agent_id or "default"
+                )
+                if pre_synthesized_audio:
+                    logger.info(
+                        f"Using pre-cached greeting audio ({len(pre_synthesized_audio)} bytes)"
+                    )
+
+            # Create new modular VoiceBot (fast - just object construction)
+            bot_create_start = time.time()
             self.bot = await create_voice_bot(
                 bot_id=self.call_sid,
                 groq_api_key=config.GROQ_API_KEY,
@@ -512,6 +547,8 @@ class MediaStreamHandler:
                 on_audio_output=self._sync_audio_output,
                 agent_settings=agent_settings,
             )
+            bot_create_time = (time.time() - bot_create_start) * 1000
+            logger.info(f"VoiceBot created in {bot_create_time:.0f}ms")
 
             # Register with thread-safe manager (may raise MaxCallsExceededError)
             try:
@@ -541,9 +578,20 @@ class MediaStreamHandler:
             # Start keep-alive task to prevent SignalWire timeout
             self.keepalive_task = asyncio.create_task(self.send_keepalive())
 
-            # Start the bot (STT + initial greeting)
-            await self.bot.start(initial_greeting=initial_greeting)
-            logger.info(f"VoiceBot connected and started for call {self.call_sid}")
+            # Start the bot (STT + greeting synthesis run in PARALLEL)
+            # Pass pre-synthesized audio if available for instant playback
+            bot_start_time = time.time()
+            await self.bot.start(
+                initial_greeting=initial_greeting,
+                pre_synthesized_audio=pre_synthesized_audio,
+            )
+            bot_start_elapsed = (time.time() - bot_start_time) * 1000
+
+            total_time = (time.time() - start_time) * 1000
+            logger.info(
+                f"VoiceBot connected and started for call {self.call_sid} "
+                f"(bot.start: {bot_start_elapsed:.0f}ms, total: {total_time:.0f}ms)"
+            )
         except MaxCallsExceededError:
             logger.error(
                 f"Call {self.call_sid} rejected: max concurrent calls exceeded"

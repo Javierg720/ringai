@@ -415,7 +415,7 @@ SUMMARY: [one sentence]"""
 
             response = await client.chat.completions.create(
                 messages=[{"role": "user", "content": prompt}],
-                model="llama-3.3-70b-versatile",
+                model="meta-llama/llama-4-scout-17b-16e-instruct",
                 temperature=0.3,
                 max_tokens=200,
             )

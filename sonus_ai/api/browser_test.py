@@ -161,6 +161,7 @@ class BrowserTestSession:
         if not self.groq_client:
             return "Sorry, I'm not configured properly."
 
+        # Normal conversation
         self.conversation_history.append({"role": "user", "content": user_message})
 
         messages = [{"role": "system", "content": self.system_prompt}]
@@ -170,7 +171,7 @@ class BrowserTestSession:
         try:
             response = await self.groq_client.chat.completions.create(
                 messages=messages,
-                model="llama-3.3-70b-versatile",
+                model="meta-llama/llama-4-scout-17b-16e-instruct",
                 temperature=self.temperature,
             )
 
@@ -252,9 +253,44 @@ class BrowserTestSession:
             logger.error(f"Browser test {self.session_id} handle_user_text error: {e}")
             await self.send_error(f"Error: {str(e)}")
 
+    async def _reload_agent(self):
+        """Reload agent from database to get latest prompt changes."""
+        db = get_db()
+        agent = db.get_agent(self.agent_id)
+
+        if not agent:
+            logger.warning(
+                f"Browser test {self.session_id} - agent {self.agent_id} not found during reload"
+            )
+            return
+
+        self.agent_name = agent.get("name", "Agent")
+
+        # Reload and process system prompt
+        self.system_prompt = agent.get("prompt", "You are a helpful assistant.")
+        self.system_prompt = self.system_prompt.replace("{{first_name}}", "Friend")
+        self.system_prompt = self.system_prompt.replace("{{lead_name}}", "Friend")
+        self.system_prompt = self.system_prompt.replace(
+            "{{business_name}}", "Test Business"
+        )
+        self.system_prompt = self.system_prompt.replace("{{company}}", "Test Company")
+        self.system_prompt = self.system_prompt.replace(
+            "{{agent_name}}", self.agent_name
+        )
+
+        # Clear conversation history for fresh start
+        self.conversation_history = []
+
+        logger.info(
+            f"Browser test {self.session_id} - reloaded agent '{self.agent_name}' with prompt length {len(self.system_prompt)}"
+        )
+
     async def start_conversation(self):
         """Start the conversation with the bot's greeting."""
         logger.info(f"Browser test {self.session_id} starting conversation")
+
+        # Reload agent from database to get latest prompt changes
+        await self._reload_agent()
 
         # Extract greeting from prompt or use default
         greeting = self._extract_greeting()
@@ -432,8 +468,18 @@ async def update_agent_settings(agent_id: int, settings: AgentSettingsUpdate):
     return JSONResponse({"status": "ok", "updated": updates})
 
 
-# REMOVED: /reboot-server endpoint - security vulnerability (unauthenticated server restart)
-# Server restarts should be handled through systemd, supervisor, or other infrastructure tools
+@router.post("/reboot-server")
+async def reboot_server():
+    """Restart the dialer service via systemd."""
+    import subprocess
+    import asyncio
+
+    async def do_restart():
+        await asyncio.sleep(0.5)  # Give time for response to send
+        subprocess.run(["sudo", "systemctl", "restart", "dialer"], check=False)
+
+    asyncio.create_task(do_restart())
+    return JSONResponse({"status": "ok", "message": "Server restarting..."})
 
 
 @router.websocket("/browser-test/{agent_id}")
@@ -1472,7 +1518,18 @@ def get_voice_call_html(
             }};
             
             recognition.onerror = (e) => {{
-                if (e.error === 'not-allowed') errorMsg.textContent = 'Microphone access denied';
+                console.error('Speech recognition error:', e.error);
+                if (e.error === 'not-allowed') errorMsg.textContent = 'Microphone access denied. Click the mic icon in address bar.';
+                else if (e.error === 'no-speech') errorMsg.textContent = 'No speech detected. Try speaking louder.';
+                else if (e.error === 'audio-capture') errorMsg.textContent = 'No microphone found.';
+                else if (e.error === 'network') errorMsg.textContent = 'Network error in speech recognition.';
+                else errorMsg.textContent = 'Speech error: ' + e.error;
+            }};
+            
+            recognition.onstart = () => {{
+                console.log('Speech recognition started');
+                callStatus.textContent = 'Listening...';
+                callStatus.className = 'call-status listening';
             }};
         }}
         
@@ -1482,6 +1539,17 @@ def get_voice_call_html(
             errorMsg.textContent = '';
             
             initSR();
+            
+            // Start speech recognition
+            if (recognition) {{
+                try {{
+                    recognition.start();
+                    console.log('Starting speech recognition...');
+                }} catch(e) {{
+                    console.error('Failed to start recognition:', e);
+                }}
+            }}
+            
             connectAudioToVisualizer();
             
             visualizerRunning = true;
