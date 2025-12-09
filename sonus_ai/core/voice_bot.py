@@ -313,7 +313,7 @@ class BotConfig:
 
     # Behavior
     interrupt_sensitivity: float = 1.0  # 0.0 = hard to interrupt, 1.0 = easy
-    vad_silence_ms: int = 400  # Faster VAD for more responsive conversation
+    vad_silence_ms: int = 250  # Fast VAD for responsive conversation (was 400)
 
 
 # =============================================================================
@@ -1154,7 +1154,9 @@ class VoiceBot:
 
         # Interrupt sensitivity -> grace period
         # 0.0 = 3.0s grace, 1.0 = 0.5s grace
-        self.interrupt_grace_period = 0.3  # Very short grace period for easy interrupts
+        self.interrupt_grace_period = (
+            0.15  # Very short grace period for easy interrupts (was 0.3)
+        )
 
         # Task tracking to prevent fire-and-forget issues
         self._response_task: Optional[asyncio.Task] = None
@@ -1525,16 +1527,10 @@ class VoiceBot:
     async def process_audio(self, audio: bytes):
         """Process incoming audio from caller.
 
-        Cost optimization: Mute STT during TTS playback (28% cost reduction).
-        Interrupt detection still works via speech_start callback.
+        IMPORTANT: Always send audio to Deepgram for interrupt detection.
+        Previously muted during TTS which broke interrupts completely.
         """
         if self.state == BotState.ENDED:
-            return
-
-        # MUTE STT DURING TTS: Skip sending audio to Deepgram while speaking
-        # This saves ~28% on STT costs. Interrupt detection still works via
-        # the speech_start callback which is triggered by Deepgram's VAD.
-        if self.is_speaking:
             return
 
         # Resample 8kHz mulaw to 16kHz linear for Deepgram
