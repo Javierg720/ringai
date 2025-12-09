@@ -1544,7 +1544,12 @@ class VoiceBot:
             log.error(f"Audio processing error: {e}")
 
     def _handle_speech_start(self):
-        """Handle speech start - potential interrupt."""
+        """Handle speech start - potential interrupt.
+
+        NOTE: We no longer interrupt on speech_start alone.
+        Interrupt requires 2+ words in transcript to prevent false triggers.
+        This callback is kept for logging/debugging purposes only.
+        """
         if not self.is_speaking:
             return
 
@@ -1558,14 +1563,13 @@ class VoiceBot:
             )
             return
 
-        # Interrupt!
-        log.info(
-            "bot_interrupted",
+        # Log speech detection but DON'T interrupt yet
+        # Wait for transcript with 2+ words to confirm real interrupt
+        log.debug(
+            "speech_detected_waiting_for_words",
             bot_id=self.bot_id,
             time_since_speaking=round(time_since_speaking, 2),
         )
-        self.speech_interrupted = True
-        self.metrics.interruptions += 1
 
     def _handle_transcript(self, transcript: str, is_final: bool):
         """Handle transcript from STT."""
@@ -1580,12 +1584,14 @@ class VoiceBot:
         )
 
         # Check for interrupt on interim results while speaking
-        if not is_final and self.is_speaking and len(transcript) > 3:
+        # Requires 2+ words to prevent false triggers from noise/echo
+        word_count = len(transcript.split())
+        if not is_final and self.is_speaking and word_count >= 2:
             time_since_speaking = time.time() - self.speaking_start_time
             if time_since_speaking >= self.interrupt_grace_period:
                 self.speech_interrupted = True
                 self.metrics.interruptions += 1
-                log.info(f"Interrupt detected: '{transcript}'")
+                log.info(f"Interrupt detected ({word_count} words): '{transcript}'")
 
         # Process final transcripts
         if is_final:
