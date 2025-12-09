@@ -1156,6 +1156,10 @@ class VoiceBot:
         self.speech_interrupted = False
         self.speaking_start_time = 0.0
 
+        # GEMINI FIX: Atomic lock for state changes to prevent race conditions
+        # Protects against interrupt happening exactly when _respond finishes
+        self.state_lock = asyncio.Lock()
+
         # Interrupt sensitivity -> grace period
         # 0.0 = 3.0s grace, 1.0 = 0.5s grace
         self.interrupt_grace_period = (
@@ -1659,12 +1663,13 @@ class VoiceBot:
         and start TTS on FIRST complete sentence, don't wait for full response.
         This achieves <400ms time-to-first-audio.
         """
-        self._set_state(BotState.PROCESSING)
-        self.speech_interrupted = False
-
-        # CRITICAL FIX: Set speaking flag so interrupts are detected
-        self.is_speaking = True
-        self.speaking_start_time = time.time()
+        # GEMINI FIX: Use atomic lock for state changes
+        async with self.state_lock:
+            self._set_state(BotState.PROCESSING)
+            self.speech_interrupted = False
+            # CRITICAL FIX: Set speaking flag so interrupts are detected
+            self.is_speaking = True
+            self.speaking_start_time = time.time()
 
         start_time = time.time()
         first_sentence_time = None
@@ -1737,30 +1742,42 @@ class VoiceBot:
             log.error(f"Response error: {e}")
             await self._speak("Sorry, I had trouble with that.")
         finally:
-            # CRITICAL: Reset speaking flag when done
-            self.is_speaking = False
-            if self.state != BotState.ENDED:
-                self._set_state(BotState.LISTENING)
+            # GEMINI FIX: Atomic reset to prevent race condition
+            # Without lock, interrupt could happen exactly here and get overwritten
+            async with self.state_lock:
+                self.is_speaking = False
+                if self.state != BotState.ENDED:
+                    self._set_state(BotState.LISTENING)
 
     async def _handle_interrupt(self):
         """Handle speech interruption - stop audio and clear buffers."""
+        # GEMINI FIX: Check for zombie state
+        if self.state == BotState.ENDED:
+            return
+
         log.info(f"Bot {self.bot_id}: Handling interrupt, clearing buffers")
-        self.is_speaking = False
-        self.speech_interrupted = True
 
-        # Clear SignalWire audio buffer immediately
+        async with self.state_lock:
+            self.is_speaking = False
+            self.speech_interrupted = True
+
+        # Clear SignalWire audio buffer immediately (fire and forget)
         if self.on_clear_buffer:
-            try:
-                if asyncio.iscoroutinefunction(self.on_clear_buffer):
-                    await self.on_clear_buffer()
-                else:
-                    self.on_clear_buffer()
-            except Exception as e:
-                log.error(f"Error clearing buffer: {e}")
+            asyncio.create_task(self._safe_clear_buffer())
 
-        # Transition to listening
-        if self.state != BotState.ENDED:
-            self._set_state(BotState.LISTENING)
+        async with self.state_lock:
+            if self.state != BotState.ENDED:
+                self._set_state(BotState.LISTENING)
+
+    async def _safe_clear_buffer(self):
+        """Safely call the clear buffer callback."""
+        try:
+            if asyncio.iscoroutinefunction(self.on_clear_buffer):
+                await self.on_clear_buffer()
+            else:
+                self.on_clear_buffer()
+        except Exception as e:
+            log.error(f"Error clearing buffer: {e}")
 
     async def _speak_sentence(self, sentence: str):
         """Speak a single sentence using TTS (internal helper for streaming).

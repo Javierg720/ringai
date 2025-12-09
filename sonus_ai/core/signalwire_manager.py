@@ -141,9 +141,18 @@ class SignalWireManager:
         # Enable AMD if requested
         # AMD result will come in the 'AnsweredBy' parameter on the main webhook URL
         if enable_amd:
-            # DetectMessageEnd waits for voicemail greeting to finish before connecting
-            call_params["machine_detection"] = "DetectMessageEnd"
+            # GEMINI FIX: Use "Detect" (returns immediately on speech)
+            # vs "DetectMessageEnd" (waits for silence - causes 10s delay)
+            call_params["machine_detection"] = "Detect"
             call_params["machine_detection_timeout"] = 30  # 30 seconds to detect
+
+            # GEMINI FIX: Reduce silence timeout to 1.5s (down from 5s)
+            # If they don't speak in 1.5s, assume human/ready and connect
+            call_params["machine_detection_silence_timeout"] = 1500
+
+            # GEMINI FIX: Reduce speech threshold to 1.2s (down from 2.4s)
+            # "Hello?" is short - we don't need 2.4s to detect human
+            call_params["machine_detection_speech_threshold"] = 1200
 
         # Add custom variables via URL query parameters
         if variables:
