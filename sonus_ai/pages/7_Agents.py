@@ -405,11 +405,11 @@ Guidelines:
 
         pitch = st.slider(
             "Pitch",
-            0.5,
-            2.0,
+            0.8,
+            1.2,
             value=float(agent_data.get("pitch", 1.0)) if agent_data else 1.0,
-            step=0.1,
-            help="1.0 = normal pitch",
+            step=0.01,
+            help="1.0 = normal pitch (fine adjustment: 0.01 steps)",
             key=f"pitch_{agent_id_str}",
         )
 
@@ -424,17 +424,8 @@ Guidelines:
             key=f"temp_{agent_id_str}",
         )
 
-        interrupt_sensitivity = st.slider(
-            "Interrupt Sensitivity",
-            0.0,
-            1.0,
-            value=float(agent_data.get("interrupt_sensitivity", 0.5))
-            if agent_data
-            else 0.5,
-            step=0.05,
-            help="Higher = easier to interrupt",
-            key=f"interrupt_{agent_id_str}",
-        )
+        # Interrupt sensitivity is now hardcoded - removed slider
+        interrupt_sensitivity = 0.5  # Hardcoded default
 
     # LLM Provider
     st.markdown("#### LLM Provider")
