@@ -60,12 +60,28 @@ def _get_deepgram_tts_class():
 # TTS timeout and retry configuration
 TTS_TIMEOUT = 3.0  # seconds
 TTS_MAX_RETRIES = 3
+TTS_CONCURRENCY_LIMIT = 50  # Max concurrent TTS requests to prevent thundering herd
 
 _global_httpx_client: Optional["httpx.AsyncClient"] = None
 _global_httpx_lock = asyncio.Lock()
 _global_deepgram_pool: Optional["DeepgramConnectionPool"] = None
 _greeting_cache: Dict[str, bytes] = {}  # agent_id -> pre-synthesized greeting audio
 _tts_cache_global: Optional["TTSCache"] = None  # Global TTS cache shared across bots
+_tts_semaphore: Optional[asyncio.Semaphore] = None  # Limits concurrent TTS API calls
+
+
+def _get_tts_semaphore() -> asyncio.Semaphore:
+    """Get or create global TTS semaphore for concurrency control.
+
+    Limits concurrent TTS API requests to prevent:
+    1. Thundering herd overwhelming Edge TTS API
+    2. Connection pool exhaustion
+    3. Latency spikes from API rate limiting
+    """
+    global _tts_semaphore
+    if _tts_semaphore is None:
+        _tts_semaphore = asyncio.Semaphore(TTS_CONCURRENCY_LIMIT)
+    return _tts_semaphore
 
 
 async def get_global_httpx_client() -> "httpx.AsyncClient":
@@ -400,9 +416,12 @@ class EdgeTTSProvider:
         self._pitch = max(0.5, min(2.0, pitch))
 
     async def _make_tts_request_with_retry(self, input_text: str) -> Optional[bytes]:
-        """Make TTS API request with retry logic and timeout.
+        """Make TTS API request with retry logic, timeout, and concurrency control.
 
-        Uses tenacity for exponential backoff retries on transient failures.
+        Uses:
+        - Semaphore to limit concurrent TTS requests (prevents thundering herd)
+        - Tenacity for exponential backoff retries on transient failures
+        - Timeout to prevent hanging requests
         """
         import httpx
 
@@ -413,27 +432,30 @@ class EdgeTTSProvider:
             reraise=True,
         )
         async def _request():
-            client = await self._get_client()
-            async with asyncio.timeout(TTS_TIMEOUT):
-                response = await client.post(
-                    f"{self.base_url}/v1/audio/speech",
-                    json={
-                        "model": "tts-1",
-                        "input": input_text,
-                        "voice": self.voice,
-                        "response_format": "mp3",
-                        "speed": self._rate,
-                    },
-                    timeout=TTS_TIMEOUT,
-                )
-                if response.status_code != 200:
-                    log.error(f"Edge TTS API error: {response.status_code}")
-                    raise httpx.HTTPStatusError(
-                        f"TTS API returned {response.status_code}",
-                        request=response.request,
-                        response=response,
+            # Acquire semaphore to limit concurrent TTS requests
+            semaphore = _get_tts_semaphore()
+            async with semaphore:
+                client = await self._get_client()
+                async with asyncio.timeout(TTS_TIMEOUT):
+                    response = await client.post(
+                        f"{self.base_url}/v1/audio/speech",
+                        json={
+                            "model": "tts-1",
+                            "input": input_text,
+                            "voice": self.voice,
+                            "response_format": "mp3",
+                            "speed": self._rate,
+                        },
+                        timeout=TTS_TIMEOUT,
                     )
-                return response.content
+                    if response.status_code != 200:
+                        log.error(f"Edge TTS API error: {response.status_code}")
+                        raise httpx.HTTPStatusError(
+                            f"TTS API returned {response.status_code}",
+                            request=response.request,
+                            response=response,
+                        )
+                    return response.content
 
         return await _request()
 

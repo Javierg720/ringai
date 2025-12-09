@@ -25,6 +25,19 @@ log = logging.getLogger(__name__)
 # Timeout and retry configuration
 TTS_TIMEOUT = 3.0  # seconds
 TTS_MAX_RETRIES = 3
+TTS_CONCURRENCY_LIMIT = 50  # Max concurrent TTS requests to prevent thundering herd
+
+# Global semaphore for TTS concurrency control
+_tts_semaphore: Optional[asyncio.Semaphore] = None
+
+
+def _get_tts_semaphore() -> asyncio.Semaphore:
+    """Get or create global TTS semaphore for concurrency control."""
+    global _tts_semaphore
+    if _tts_semaphore is None:
+        _tts_semaphore = asyncio.Semaphore(TTS_CONCURRENCY_LIMIT)
+    return _tts_semaphore
+
 
 # Voice mapping for OpenAI Edge TTS
 EDGE_VOICES = {
@@ -81,31 +94,37 @@ class EdgeTTSProvider(TTSProvider):
         reraise=True,
     )
     async def _make_tts_request(self, text: str) -> bytes:
-        """Make TTS API request with retry logic."""
-        async with asyncio.timeout(TTS_TIMEOUT):
-            async with httpx.AsyncClient(timeout=TTS_TIMEOUT) as client:
-                response = await client.post(
-                    f"{self.base_url}/v1/audio/speech",
-                    json={
-                        "model": "tts-1",
-                        "input": text,
-                        "voice": self.voice,
-                        "response_format": "mp3",
-                        "speed": self._rate,
-                    },
-                )
+        """Make TTS API request with retry logic and concurrency control.
 
-                if response.status_code != 200:
-                    log.error(
-                        f"Edge TTS API error: {response.status_code} - {response.text}"
-                    )
-                    raise httpx.HTTPStatusError(
-                        f"TTS API returned {response.status_code}",
-                        request=response.request,
-                        response=response,
+        Uses semaphore to limit concurrent TTS requests (prevents thundering herd).
+        """
+        # Acquire semaphore to limit concurrent TTS requests
+        semaphore = _get_tts_semaphore()
+        async with semaphore:
+            async with asyncio.timeout(TTS_TIMEOUT):
+                async with httpx.AsyncClient(timeout=TTS_TIMEOUT) as client:
+                    response = await client.post(
+                        f"{self.base_url}/v1/audio/speech",
+                        json={
+                            "model": "tts-1",
+                            "input": text,
+                            "voice": self.voice,
+                            "response_format": "mp3",
+                            "speed": self._rate,
+                        },
                     )
 
-                return response.content
+                    if response.status_code != 200:
+                        log.error(
+                            f"Edge TTS API error: {response.status_code} - {response.text}"
+                        )
+                        raise httpx.HTTPStatusError(
+                            f"TTS API returned {response.status_code}",
+                            request=response.request,
+                            response=response,
+                        )
+
+                    return response.content
 
     async def synthesize(self, text: str) -> Optional[bytes]:
         """
