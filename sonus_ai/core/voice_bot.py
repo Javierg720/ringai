@@ -1583,15 +1583,17 @@ class VoiceBot:
             is_final=is_final,
         )
 
-        # Check for interrupt on interim results while speaking
+        # Check for interrupt while speaking
         # Requires 2+ words to prevent false triggers from noise/echo
         word_count = len(transcript.split())
-        if not is_final and self.is_speaking and word_count >= 2:
+        if self.is_speaking and word_count >= 2:
             time_since_speaking = time.time() - self.speaking_start_time
             if time_since_speaking >= self.interrupt_grace_period:
                 self.speech_interrupted = True
                 self.metrics.interruptions += 1
-                log.info(f"Interrupt detected ({word_count} words): '{transcript}'")
+                log.info(
+                    f"Interrupt detected ({word_count} words, final={is_final}): '{transcript}'"
+                )
 
         # Process final transcripts
         if is_final:
