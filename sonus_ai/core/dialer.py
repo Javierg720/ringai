@@ -12,7 +12,6 @@ Features:
 
 import asyncio
 import heapq
-import logging
 import random
 import re
 from typing import Dict, List, Optional, Set, Any, Tuple
@@ -23,6 +22,8 @@ from collections import defaultdict, deque
 import time
 
 import pytz
+
+from utils.logging import get_logger, bind_context, clear_context
 
 # Memory management constants
 MAX_CALL_TIMESTAMPS = 7200  # Keep 2 hours of timestamps (assuming ~1 call/second max)
@@ -52,7 +53,7 @@ USE_SIGNALWIRE = True  # Always use SignalWire - Asterisk has been removed
 from core.compliance import get_compliance_checker
 from utils.storage import get_db
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
 
 
 class CampaignState(Enum):
@@ -226,7 +227,7 @@ class PredictiveDialer:
         # Lock for thread-safe operations
         self.lock = asyncio.Lock()
 
-        log.info(f"Dialer initialized: max_bots={self.max_bots}, ratio={self.ratio}")
+        log.info("dialer_initialized", max_bots=self.max_bots, ratio=self.ratio)
 
     async def initialize(self):
         """Initialize dialer and dependencies"""
@@ -295,7 +296,12 @@ class PredictiveDialer:
                 agent_id=agent_id,
             )
             self.campaigns[campaign_id] = campaign
-            log.info(f"Campaign created: {campaign_id} - {name} (agent_id={agent_id})")
+            log.info(
+                "campaign_created",
+                campaign_id=campaign_id,
+                name=name,
+                agent_id=agent_id,
+            )
             return campaign
 
     async def start_campaign(self, campaign_id: str) -> bool:
@@ -323,7 +329,7 @@ class PredictiveDialer:
             campaign.start_time = datetime.now()
             campaign.pause_time = None
 
-            log.info(f"Campaign started: {campaign_id}")
+            log.info("campaign_started", campaign_id=campaign_id)
             return True
 
     async def pause_campaign(self, campaign_id: str) -> bool:
@@ -350,7 +356,7 @@ class PredictiveDialer:
             campaign.state = CampaignState.PAUSED
             campaign.pause_time = datetime.now()
 
-            log.info(f"Campaign paused: {campaign_id}")
+            log.info("campaign_paused", campaign_id=campaign_id)
             return True
 
     async def stop_campaign(self, campaign_id: str) -> bool:
@@ -377,7 +383,7 @@ class PredictiveDialer:
                     self.bots[bot_id].campaign_id = None
             campaign.assigned_bots.clear()
 
-            log.info(f"Campaign stopped: {campaign_id}")
+            log.info("campaign_stopped", campaign_id=campaign_id)
             return True
 
     async def add_leads(self, campaign_id: str, leads: List[Dict[str, Any]]) -> int:
@@ -420,7 +426,7 @@ class PredictiveDialer:
                 )
                 added += 1
 
-            log.info(f"Added {added} leads to campaign {campaign_id}")
+            log.info("leads_added", campaign_id=campaign_id, count=added)
             return added
 
     # ========== Bot Management ==========
@@ -448,7 +454,7 @@ class PredictiveDialer:
             # Start bot task
             bot.task = asyncio.create_task(self._bot_worker(bot_id))
 
-            log.info(f"Bot added: {bot_id} (total: {len(self.bots)})")
+            log.info("bot_added", bot_id=bot_id, total_bots=len(self.bots))
             return bot_id
 
     async def remove_bot(self, bot_id: str) -> bool:
@@ -483,7 +489,7 @@ class PredictiveDialer:
             # Remove from pool
             del self.bots[bot_id]
 
-            log.info(f"Bot removed: {bot_id} (total: {len(self.bots)})")
+            log.info("bot_removed", bot_id=bot_id, total_bots=len(self.bots))
             return True
 
     async def assign_bot_to_campaign(self, bot_id: str, campaign_id: str) -> bool:
@@ -517,7 +523,7 @@ class PredictiveDialer:
             bot.campaign_id = campaign_id
             campaign.assigned_bots.add(bot_id)
 
-            log.info(f"Bot {bot_id} assigned to campaign {campaign_id}")
+            log.info("bot_assigned_to_campaign", bot_id=bot_id, campaign_id=campaign_id)
             return True
 
     # ========== Ratio Management ==========
@@ -608,8 +614,8 @@ class PredictiveDialer:
                 lead_id=int(lead_id) if lead_id and lead_id.isdigit() else None,
             )
 
-            if is_blocked:
-                log.info(f"DNC blocked: {normalized} - {reason}")
+                if is_blocked:
+                    log.info("dnc_blocked", phone_number=normalized, reason=reason)
                 return True
 
             return False
@@ -1339,7 +1345,14 @@ class PredictiveDialer:
                             },
                         )
 
-                    log.info(f"Call initiated: {bot.bot_id} -> {lead.phone_number}")
+                    log.info(
+                        "call_initiated",
+                        bot_id=bot.bot_id,
+                        phone_number=lead.phone_number,
+                        campaign_id=campaign.campaign_id,
+                        lead_id=lead.lead_id,
+                        call_sid=call_sid,
+                    )
                 else:
                     log.warning(f"Call failed to initiate: {response}")
                     bot.state = BotState.WRAPUP

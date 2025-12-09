@@ -1,6 +1,9 @@
 """
 Database storage management for Sonus AI.
 Provides SQLite database operations and CRUD methods for all tables.
+
+PII data (phone numbers) are encrypted at rest using Fernet symmetric encryption.
+Legacy unencrypted data is handled transparently during read operations.
 """
 
 import sqlite3
@@ -10,6 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 import json
+
+from utils.encryption import encrypt_phone, decrypt_phone
 
 
 # Whitelist of allowed fields for UPDATE operations to prevent SQL injection
@@ -465,6 +470,9 @@ class DatabaseManager:
         if not name and (firstname or lastname):
             name = f"{firstname or ''} {lastname or ''}".strip()
 
+        # Encrypt phone number for PII protection
+        encrypted_phone = encrypt_phone(phone) if phone else phone
+
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
@@ -475,7 +483,7 @@ class DatabaseManager:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
-                        phone,
+                        encrypted_phone,
                         name,
                         email,
                         campaign_id,
@@ -506,22 +514,42 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if row:
+                lead = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if lead.get("phone"):
+                    lead["phone"] = decrypt_phone(lead["phone"])
+                return lead
+            return None
 
     def get_lead_by_phone(self, phone: str) -> Optional[Dict[str, Any]]:
         """Get lead by phone number.
 
         Args:
-            phone: Phone number
+            phone: Phone number (plaintext)
 
         Returns:
             Lead data as dictionary or None if not found
         """
+        # Try encrypted lookup first
+        encrypted_phone = encrypt_phone(phone) if phone else phone
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM leads WHERE phone = ?", (phone,))
+            cursor.execute("SELECT * FROM leads WHERE phone = ?", (encrypted_phone,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+
+            # Fallback to unencrypted lookup for legacy data
+            if not row:
+                cursor.execute("SELECT * FROM leads WHERE phone = ?", (phone,))
+                row = cursor.fetchone()
+
+            if row:
+                lead = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if lead.get("phone"):
+                    lead["phone"] = decrypt_phone(lead["phone"])
+                return lead
+            return None
 
     def get_all_leads(
         self, campaign_id: Optional[int] = None, status: Optional[str] = None
@@ -533,7 +561,7 @@ class DatabaseManager:
             status: Filter by status
 
         Returns:
-            List of lead dictionaries
+            List of lead dictionaries with decrypted phone numbers
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -550,7 +578,14 @@ class DatabaseManager:
 
             query += " ORDER BY created_at DESC"
             cursor.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
+            leads = []
+            for row in cursor.fetchall():
+                lead = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if lead.get("phone"):
+                    lead["phone"] = decrypt_phone(lead["phone"])
+                leads.append(lead)
+            return leads
 
     def update_lead(self, lead_id: int, **kwargs) -> bool:
         """Update lead fields.
@@ -570,6 +605,10 @@ class DatabaseManager:
 
         # Validate all field names against whitelist to prevent SQL injection
         _validate_fields(set(kwargs.keys()), ALLOWED_LEAD_FIELDS, "leads")
+
+        # Encrypt phone if being updated
+        if "phone" in kwargs and kwargs["phone"]:
+            kwargs["phone"] = encrypt_phone(kwargs["phone"])
 
         fields = ", ".join([f"{k} = ?" for k in kwargs.keys()])
         values = list(kwargs.values()) + [lead_id]
@@ -627,9 +666,13 @@ class DatabaseManager:
                 if not name and (lead.get("firstname") or lead.get("lastname")):
                     name = f"{lead.get('firstname', '')} {lead.get('lastname', '')}".strip()
 
+                # Encrypt phone number for PII protection
+                phone = lead.get("phone")
+                encrypted_phone = encrypt_phone(phone) if phone else phone
+
                 insert_data.append(
                     (
-                        lead.get("phone"),
+                        encrypted_phone,
                         name,
                         lead.get("email"),
                         campaign_id
@@ -804,6 +847,9 @@ class DatabaseManager:
         Returns:
             Call record ID if successful, None otherwise
         """
+        # Encrypt phone number for PII protection
+        encrypted_phone = encrypt_phone(phone) if phone else phone
+
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -816,7 +862,7 @@ class DatabaseManager:
                     lead_id,
                     campaign_id,
                     bot_id,
-                    phone,
+                    encrypted_phone,
                     duration,
                     disposition,
                     recording_path,
@@ -839,7 +885,7 @@ class DatabaseManager:
             limit: Maximum number of records to return
 
         Returns:
-            List of call history dictionaries
+            List of call history dictionaries with decrypted phone numbers
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
@@ -858,7 +904,14 @@ class DatabaseManager:
             params.append(limit)
 
             cursor.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
+            records = []
+            for row in cursor.fetchall():
+                record = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if record.get("phone"):
+                    record["phone"] = decrypt_phone(record["phone"])
+                records.append(record)
+            return records
 
     def get_campaign_call_stats(self, campaign_id: int) -> Dict[str, Any]:
         """Get call statistics for a campaign from call_history table.
@@ -1068,6 +1121,9 @@ class DatabaseManager:
         Returns:
             DNC record ID if successful, None otherwise
         """
+        # Encrypt phone number for PII protection
+        encrypted_phone = encrypt_phone(phone) if phone else phone
+
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
@@ -1076,7 +1132,7 @@ class DatabaseManager:
                     INSERT INTO dnc_list (phone, reason)
                     VALUES (?, ?)
                 """,
-                    (phone, reason),
+                    (encrypted_phone, reason),
                 )
                 return cursor.lastrowid
         except sqlite3.IntegrityError:
@@ -1086,13 +1142,19 @@ class DatabaseManager:
         """Check if phone number is on DNC list.
 
         Args:
-            phone: Phone number to check
+            phone: Phone number to check (plaintext)
 
         Returns:
             True if on DNC list, False otherwise
         """
+        # Try encrypted lookup first
+        encrypted_phone = encrypt_phone(phone) if phone else phone
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM dnc_list WHERE phone = ?", (encrypted_phone,))
+            if cursor.fetchone() is not None:
+                return True
+            # Fallback to unencrypted lookup for legacy data
             cursor.execute("SELECT 1 FROM dnc_list WHERE phone = ?", (phone,))
             return cursor.fetchone() is not None
 
@@ -1100,24 +1162,37 @@ class DatabaseManager:
         """Get all DNC list entries.
 
         Returns:
-            List of DNC entry dictionaries
+            List of DNC entry dictionaries with decrypted phone numbers
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM dnc_list ORDER BY added_at DESC")
-            return [dict(row) for row in cursor.fetchall()]
+            entries = []
+            for row in cursor.fetchall():
+                entry = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if entry.get("phone"):
+                    entry["phone"] = decrypt_phone(entry["phone"])
+                entries.append(entry)
+            return entries
 
     def remove_from_dnc(self, phone: str) -> bool:
         """Remove phone number from DNC list.
 
         Args:
-            phone: Phone number to remove
+            phone: Phone number to remove (plaintext)
 
         Returns:
             True if successful, False otherwise
         """
+        # Try encrypted deletion first, then fallback to unencrypted for legacy data
+        encrypted_phone = encrypt_phone(phone) if phone else phone
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("DELETE FROM dnc_list WHERE phone = ?", (encrypted_phone,))
+            if cursor.rowcount > 0:
+                return True
+            # Fallback to unencrypted deletion for legacy data
             cursor.execute("DELETE FROM dnc_list WHERE phone = ?", (phone,))
             return cursor.rowcount > 0
 
@@ -1125,23 +1200,33 @@ class DatabaseManager:
         """Check multiple phone numbers against DNC list in a single query.
 
         Args:
-            phones: List of phone numbers to check
+            phones: List of phone numbers to check (plaintext)
 
         Returns:
-            Set of phone numbers that are on the DNC list
+            Set of phone numbers (plaintext) that are on the DNC list
         """
         if not phones:
             return set()
 
+        # Create encrypted versions for lookup
+        encrypted_phones = [encrypt_phone(p) if p else p for p in phones]
+
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            # Use parameterized IN clause for batch lookup
-            placeholders = ",".join("?" * len(phones))
+            # Check both encrypted and unencrypted (for legacy data)
+            all_search = encrypted_phones + phones
+            placeholders = ",".join("?" * len(all_search))
             cursor.execute(
                 f"SELECT phone FROM dnc_list WHERE phone IN ({placeholders})",
-                phones,
+                all_search,
             )
-            return {row[0] for row in cursor.fetchall()}
+            # Get matching encrypted/unencrypted phones and decrypt them
+            dnc_phones = set()
+            for row in cursor.fetchall():
+                decrypted = decrypt_phone(row[0])
+                dnc_phones.add(decrypted)
+            # Return only phones from original input that are on DNC
+            return set(phones) & dnc_phones
 
     def is_on_dnc_list(self, phone: str) -> Tuple[bool, Optional[str]]:
         """Check if phone number is on DNC list with reason.
@@ -1150,13 +1235,25 @@ class DatabaseManager:
         Returns both the status and the reason for audit trails.
 
         Args:
-            phone: Phone number to check (should be normalized)
+            phone: Phone number to check (plaintext, should be normalized)
 
         Returns:
             Tuple of (is_on_dnc, reason) - reason is None if not on DNC
         """
+        # Try encrypted lookup first
+        encrypted_phone = encrypt_phone(phone) if phone else phone
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT reason, added_by, added_at FROM dnc_list WHERE phone = ?",
+                (encrypted_phone,),
+            )
+            row = cursor.fetchone()
+            if row:
+                reason = row[0] or "On DNC list"
+                return True, reason
+
+            # Fallback to unencrypted lookup for legacy data
             cursor.execute(
                 "SELECT reason, added_by, added_at FROM dnc_list WHERE phone = ?",
                 (phone,),
@@ -1193,13 +1290,20 @@ class DatabaseManager:
         """Get lead ID by phone number.
 
         Args:
-            phone: Phone number to look up
+            phone: Phone number to look up (plaintext)
 
         Returns:
             Lead ID if found, None otherwise
         """
+        # Try encrypted lookup first
+        encrypted_phone = encrypt_phone(phone) if phone else phone
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("SELECT id FROM leads WHERE phone = ?", (encrypted_phone,))
+            row = cursor.fetchone()
+            if row:
+                return row[0]
+            # Fallback to unencrypted lookup for legacy data
             cursor.execute("SELECT id FROM leads WHERE phone = ?", (phone,))
             row = cursor.fetchone()
             return row[0] if row else None
@@ -1226,6 +1330,9 @@ class DatabaseManager:
         Returns:
             Log entry ID if successful, None otherwise
         """
+        # Encrypt phone number for PII protection
+        encrypted_phone = encrypt_phone(phone) if phone else phone
+
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -1235,7 +1342,7 @@ class DatabaseManager:
                 VALUES (?, ?, ?, ?)
                 """,
                 (
-                    phone,
+                    encrypted_phone,
                     "DNC_CHECK" if not is_blocked else "DNC_BLOCKED",
                     reason
                     or (

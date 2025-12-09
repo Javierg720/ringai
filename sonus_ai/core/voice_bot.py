@@ -11,7 +11,6 @@ import functools
 import hashlib
 import io
 import json
-import logging
 import re
 import time
 from abc import ABC, abstractmethod
@@ -229,7 +228,9 @@ import httpx
 import numpy as np
 from scipy.signal import resample_poly
 
-log = logging.getLogger(__name__)
+from utils.logging import get_logger, bind_context, clear_context
+
+log = get_logger(__name__)
 
 
 # =============================================================================
@@ -1151,7 +1152,7 @@ class VoiceBot:
         self.should_hangup: bool = False
         self.on_hangup: Optional[Callable[[], None]] = None
 
-        log.info(f"VoiceBot {bot_id} initialized with voice={config.voice}")
+        log.info("voice_bot_initialized", bot_id=bot_id, voice=config.voice)
 
     def _create_tts_provider(self, config: BotConfig):
         """Create the appropriate TTS provider based on voice selection.
@@ -1235,7 +1236,9 @@ class VoiceBot:
         """Set caller phone number and name for SMS functionality."""
         self.caller_phone = phone
         self.caller_name = name
-        log.info(f"Bot {self.bot_id}: caller info set - phone={phone}, name={name}")
+        # Bind caller context for all subsequent logs from this bot
+        bind_context(bot_id=self.bot_id, caller_phone=phone, caller_name=name)
+        log.info("caller_info_set", phone=phone, name=name)
 
     def _contains_dollar_amount(self, text: str) -> bool:
         """Check if text contains a dollar amount or money reference."""
@@ -1353,7 +1356,12 @@ class VoiceBot:
         """Update bot state and notify callback."""
         old_state = self.state
         self.state = new_state
-        log.info(f"Bot {self.bot_id}: {old_state.value} -> {new_state.value}")
+        log.info(
+            "bot_state_changed",
+            bot_id=self.bot_id,
+            old_state=old_state.value,
+            new_state=new_state.value,
+        )
         if self.on_state_change:
             self.on_state_change(new_state)
 
@@ -1483,7 +1491,14 @@ class VoiceBot:
         # Close Groq LLM client to release resources
         await self.llm.close()
 
-        log.info(f"Bot {self.bot_id} stopped. Turns: {self.metrics.total_turns}")
+        log.info(
+            "voice_bot_stopped",
+            bot_id=self.bot_id,
+            total_turns=self.metrics.total_turns,
+            interruptions=self.metrics.interruptions,
+        )
+        # Clear context at end of call
+        clear_context()
 
     async def process_audio(self, audio: bytes):
         """Process incoming audio from caller.
@@ -1519,12 +1534,18 @@ class VoiceBot:
         time_since_speaking = time.time() - self.speaking_start_time
         if time_since_speaking < self.interrupt_grace_period:
             log.debug(
-                f"Ignoring speech during grace period ({time_since_speaking:.2f}s)"
+                "speech_ignored_grace_period",
+                bot_id=self.bot_id,
+                time_since_speaking=round(time_since_speaking, 2),
             )
             return
 
         # Interrupt!
-        log.info(f"Bot {self.bot_id} interrupted")
+        log.info(
+            "bot_interrupted",
+            bot_id=self.bot_id,
+            time_since_speaking=round(time_since_speaking, 2),
+        )
         self.speech_interrupted = True
         self.metrics.interruptions += 1
 
@@ -1533,7 +1554,12 @@ class VoiceBot:
         if not transcript.strip():
             return
 
-        log.info(f"[STT] '{transcript}' (final={is_final})")
+        log.info(
+            "stt_transcript",
+            bot_id=self.bot_id,
+            transcript=transcript,
+            is_final=is_final,
+        )
 
         # Check for interrupt on interim results while speaking
         if not is_final and self.is_speaking and len(transcript) > 3:

@@ -19,7 +19,6 @@ Event Types:
 
 import asyncio
 import json
-import logging
 import time
 import weakref
 from dataclasses import dataclass, field, asdict
@@ -28,7 +27,9 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
 from contextlib import asynccontextmanager
 
-logger = logging.getLogger(__name__)
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class EventType(str, Enum):
@@ -432,8 +433,10 @@ class EventBroadcaster:
             )
             self._subscribers[subscriber_id] = subscriber
             logger.info(
-                f"New subscriber: {subscriber_id} "
-                f"(filters: events={event_filter}, campaigns={campaign_filter})"
+                "new_subscriber",
+                subscriber_id=subscriber_id,
+                event_filter=list(event_filter) if event_filter else None,
+                campaign_filter=list(campaign_filter) if campaign_filter else None,
             )
             return subscriber
 
@@ -443,7 +446,7 @@ class EventBroadcaster:
             if subscriber_id in self._subscribers:
                 self._subscribers[subscriber_id].close()
                 del self._subscribers[subscriber_id]
-                logger.info(f"Subscriber removed: {subscriber_id}")
+                logger.info("subscriber_removed", subscriber_id=subscriber_id)
                 return True
             return False
 
@@ -559,7 +562,7 @@ class EventBroadcaster:
 
                     for sub_id in stale:
                         del self._subscribers[sub_id]
-                        logger.info(f"Cleaned up stale subscriber: {sub_id}")
+                        logger.info("stale_subscriber_cleaned", subscriber_id=sub_id)
 
             except asyncio.CancelledError:
                 break
@@ -647,7 +650,7 @@ class EventBroadcaster:
         self._event_buffer = asyncio.Queue(maxsize=self.EVENT_BUFFER_SIZE)
         self._use_buffering = True
         self._buffer_task = asyncio.create_task(self._process_buffer())
-        logger.info("Event buffering enabled")
+        logger.info("event_buffering_enabled")
 
     async def disable_buffering(self) -> None:
         """Disable high-volume event buffering."""
@@ -660,7 +663,7 @@ class EventBroadcaster:
                 pass
             self._buffer_task = None
         self._event_buffer = None
-        logger.info("Event buffering disabled")
+        logger.info("event_buffering_disabled")
 
     async def _process_buffer(self) -> None:
         """Background task to process buffered events."""
@@ -750,7 +753,7 @@ class EventBroadcaster:
         self._use_buffering = False
         self._event_buffer = None
 
-        logger.info("EventBroadcaster shutdown complete")
+        logger.info("event_broadcaster_shutdown_complete")
 
 
 # Convenience functions for emitting events from anywhere in the codebase

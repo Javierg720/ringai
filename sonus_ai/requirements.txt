@@ -9,3 +9,5 @@ python-dotenv
 numpy
 miniaudio>=1.59
 websocket-client>=1.6.0
+structlog>=24.1.0
+cryptography>=41.0.0

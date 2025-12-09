@@ -40,6 +40,11 @@ class Config(BaseSettings):
     # API Security
     API_SECRET_KEY: str = ""  # Set for production API key authentication
 
+    # PII Encryption
+    PII_ENCRYPTION_KEY: str = (
+        ""  # Set for production PII encryption (32+ chars recommended)
+    )
+
     # API Server Configuration
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
