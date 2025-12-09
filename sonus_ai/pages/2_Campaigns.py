@@ -54,6 +54,12 @@ def get_campaign_leads_count(campaign_id: int) -> int:
     return len(leads)
 
 
+def get_campaign_leads_called(campaign_id: int) -> int:
+    """Get count of unique leads that have been called for a campaign."""
+    db = get_db()
+    return db.get_leads_called_count(campaign_id)
+
+
 def get_campaign_bots(campaign_id: int) -> List[Dict]:
     """Get bots assigned to a campaign (placeholder - needs junction table)."""
     # TODO: Add campaign_bots junction table to database schema
@@ -144,12 +150,17 @@ def render_campaigns_table():
     for idx, campaign in enumerate(campaigns):
         campaign_id = campaign["id"]
         leads_count = get_campaign_leads_count(campaign_id)
-        answered_pct = format_answered_percentage(
-            campaign["answered"], campaign["total_calls"]
-        )
+        leads_called = get_campaign_leads_called(campaign_id)
+
+        # Get accurate stats from call_history
+        call_stats = db.get_campaign_call_stats(campaign_id)
+        actual_total_calls = call_stats["total_calls"]
+        actual_answered = call_stats["answered"]
+
+        answered_pct = format_answered_percentage(actual_answered, actual_total_calls)
 
         with st.container():
-            col1, col2, col3, col4, col5, col6 = st.columns([2, 1.5, 1, 1, 1, 2])
+            col1, col2, col3, col4, col5, col6, col7 = st.columns([2, 1, 1, 1, 1, 1, 2])
 
             with col1:
                 st.markdown(f"**{campaign['name']}**")
@@ -165,18 +176,21 @@ def render_campaigns_table():
                 )
 
             with col2:
-                st.metric("Bots Assigned", campaign.get("bot_count", 0))
+                st.metric("Bots", campaign.get("bot_count", 0))
 
             with col3:
                 st.metric("Leads", leads_count)
 
             with col4:
-                st.metric("Calls", campaign["total_calls"])
+                st.metric("Called", leads_called)
 
             with col5:
-                st.metric("Answered", answered_pct)
+                st.metric("Calls", actual_total_calls)
 
             with col6:
+                st.metric("Answered", answered_pct)
+
+            with col7:
                 # Control buttons - 2 rows of 2
                 btn_row1_col1, btn_row1_col2 = st.columns(2)
 
@@ -308,22 +322,22 @@ def render_edit_campaign_form(campaign: Dict):
         # Agent selection
         all_agents = db.get_all_agents()
         selected_agent_id = campaign.get("agent_id")
-        
+
         if all_agents:
             agent_options = {agent["name"]: agent["id"] for agent in all_agents}
             agent_names = list(agent_options.keys())
-            
+
             # Find current agent index
             current_agent_name = None
             for agent in all_agents:
                 if agent["id"] == selected_agent_id:
                     current_agent_name = agent["name"]
                     break
-            
+
             default_index = 0
             if current_agent_name and current_agent_name in agent_names:
                 default_index = agent_names.index(current_agent_name)
-            
+
             selected_agent_name = st.selectbox(
                 "AI Agent",
                 options=agent_names,
@@ -364,9 +378,9 @@ def render_edit_campaign_form(campaign: Dict):
             if st.form_submit_button("Save Changes", type="primary"):
                 try:
                     db.update_campaign(
-                        campaign_id, 
-                        name=name, 
-                        bot_count=bot_count, 
+                        campaign_id,
+                        name=name,
+                        bot_count=bot_count,
                         ratio=ratio,
                         agent_id=selected_agent_id,
                     )
@@ -513,20 +527,30 @@ def render_real_time_stats():
     # Get all campaigns
     campaigns = db.get_all_campaigns()
 
-    # Calculate aggregate stats
+    # Calculate aggregate stats from call_history for accuracy
     total_campaigns = len(campaigns)
     active_campaigns = len(
         [c for c in campaigns if c["status"] in ["running", "active"]]
     )
-    total_calls = sum(c["total_calls"] for c in campaigns)
-    total_answered = sum(c["answered"] for c in campaigns)
-    total_leads = sum(get_campaign_leads_count(c["id"]) for c in campaigns)
+
+    # Get accurate totals from call_history
+    total_calls = 0
+    total_answered = 0
+    total_leads_called = 0
+    total_leads = 0
+
+    for c in campaigns:
+        call_stats = db.get_campaign_call_stats(c["id"])
+        total_calls += call_stats["total_calls"]
+        total_answered += call_stats["answered"]
+        total_leads_called += call_stats["leads_called"]
+        total_leads += get_campaign_leads_count(c["id"])
 
     # Calculate overall answered percentage
     overall_answered_pct = format_answered_percentage(total_answered, total_calls)
 
     # Display metrics
-    col1, col2, col3, col4, col5 = st.columns(5)
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
 
     with col1:
         st.metric("Total Campaigns", total_campaigns)
@@ -538,9 +562,12 @@ def render_real_time_stats():
         st.metric("Total Leads", total_leads)
 
     with col4:
-        st.metric("Total Calls", total_calls)
+        st.metric("Leads Called", total_leads_called)
 
     with col5:
+        st.metric("Total Calls", total_calls)
+
+    with col6:
         st.metric("Answered Rate", overall_answered_pct)
 
     # Try to get dialer stats if available

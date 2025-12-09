@@ -197,11 +197,47 @@ async def root():
     return {"status": "ok", "service": "Sonus AI API", "version": "1.0.0"}
 
 
+def get_combined_active_call_count() -> dict:
+    """
+    Get combined active call count from both media stream and dialer.
+
+    Returns dict with:
+        - total: Combined unique active calls
+        - media_stream: Calls with active audio streams
+        - dialer: Calls in dialing/ringing/talking states (may overlap with media_stream)
+    """
+    from api.media_stream import get_active_call_count
+
+    media_stream_count = get_active_call_count()
+    dialer_count = 0
+
+    try:
+        from core.dialer import get_dialer, BotState
+
+        dialer = get_dialer()
+        dialer_count = sum(
+            1
+            for bot in dialer.bots.values()
+            if bot.state in [BotState.DIALING, BotState.RINGING, BotState.TALKING]
+        )
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    # Total is the max of the two (since dialer calls eventually become media stream calls)
+    # In practice, dialer count is usually >= media_stream count
+    return {
+        "total": max(media_stream_count, dialer_count),
+        "media_stream": media_stream_count,
+        "dialer": dialer_count,
+    }
+
+
 @app.get("/health")
 async def health():
     """Detailed health check with system metrics."""
     import psutil
-    from api.media_stream import get_active_call_count
 
     broadcaster = EventBroadcaster.get_instance_sync()
 
@@ -214,10 +250,14 @@ async def health():
     process = psutil.Process()
     process_memory = process.memory_info()
 
+    # Get combined active call counts
+    call_counts = get_combined_active_call_count()
+
     return {
         "status": "healthy",
         "accepting_calls": _accepting_new_calls,
-        "active_calls": get_active_call_count(),
+        "active_calls": call_counts["total"],
+        "active_calls_detail": call_counts,
         "signalwire_configured": bool(get_config().SIGNALWIRE_PROJECT_ID),
         "event_subscribers": broadcaster.subscriber_count,
         "system": {
@@ -245,8 +285,6 @@ async def health_live():
 @app.get("/health/ready")
 async def health_ready():
     """Kubernetes readiness probe - is the server ready to accept traffic?"""
-    from api.media_stream import get_active_call_count
-
     # Check if we're accepting new calls
     if not _accepting_new_calls:
         return JSONResponse(
@@ -262,9 +300,13 @@ async def health_ready():
             content={"status": "not_ready", "reason": "signalwire_not_configured"},
         )
 
+    # Get combined active call count
+    call_counts = get_combined_active_call_count()
+
     return {
         "status": "ready",
-        "active_calls": get_active_call_count(),
+        "active_calls": call_counts["total"],
+        "active_calls_detail": call_counts,
     }
 
 
@@ -567,13 +609,26 @@ async def hangup_call(call_sid: str):
 
 @app.get("/calls/active")
 async def get_active_calls():
-    """Get list of all active calls with their status."""
+    """
+    Get list of all active calls with their status.
+
+    Combines calls from:
+    1. Media stream manager (calls with active audio streams)
+    2. Dialer bot instances (calls in DIALING, RINGING, TALKING states)
+
+    This ensures the dashboard shows accurate counts even for calls
+    that haven't yet established audio streams.
+    """
     from api.media_stream import active_calls_manager
 
-    calls = active_calls_manager.get_all_sync()
-
     result = []
+    seen_call_sids = set()
+
+    # 1. Get calls with active media streams (most detailed info)
+    calls = active_calls_manager.get_all_sync()
     for call_sid, bot in calls.items():
+        seen_call_sids.add(call_sid)
+
         # Determine bot state
         if getattr(bot, "takeover_active", False):
             state = "takeover"
@@ -595,6 +650,7 @@ async def get_active_calls():
             {
                 "call_sid": call_sid,
                 "state": state,
+                "source": "media_stream",
                 "is_speaking": bot.is_speaking,
                 "takeover_active": getattr(bot, "takeover_active", False),
                 "transcript_snippet": transcript_snippet,
@@ -602,6 +658,53 @@ async def get_active_calls():
                 "caller_name": getattr(bot, "caller_name", None),
             }
         )
+
+    # 2. Get calls from dialer that aren't yet in media stream
+    try:
+        from core.dialer import get_dialer, BotState
+
+        dialer = get_dialer()
+        for bot_id, bot in dialer.bots.items():
+            # Only include actively calling bots
+            if bot.state not in [BotState.DIALING, BotState.RINGING, BotState.TALKING]:
+                continue
+
+            # Skip if we already have this call from media stream
+            call_sid = bot.channel_id
+            if call_sid and call_sid in seen_call_sids:
+                continue
+
+            # Map dialer bot state to string
+            state_map = {
+                BotState.DIALING: "dialing",
+                BotState.RINGING: "ringing",
+                BotState.TALKING: "talking",
+            }
+
+            result.append(
+                {
+                    "call_sid": call_sid or f"dialer-{bot_id}",
+                    "state": state_map.get(bot.state, "unknown"),
+                    "source": "dialer",
+                    "is_speaking": False,
+                    "takeover_active": False,
+                    "transcript_snippet": "",
+                    "caller_phone": bot.current_lead.phone_number
+                    if bot.current_lead
+                    else None,
+                    "caller_name": bot.current_lead.name if bot.current_lead else None,
+                    "campaign_id": bot.campaign_id,
+                    "bot_id": bot_id,
+                }
+            )
+
+            if call_sid:
+                seen_call_sids.add(call_sid)
+
+    except ImportError:
+        log.debug("Dialer not available for active calls")
+    except Exception as e:
+        log.warning(f"Error getting dialer active calls: {e}")
 
     return {"calls": result, "count": len(result)}
 

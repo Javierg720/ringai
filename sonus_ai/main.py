@@ -98,25 +98,81 @@ def get_active_calls_from_signalwire() -> List[Dict[str, Any]]:
         return []
 
 
+def _parse_datetime_naive(dt_value) -> datetime | None:
+    """
+    Parse datetime value to naive datetime (no timezone).
+    Handles both string timestamps and datetime objects.
+    Strips timezone info for consistent comparisons with local naive datetimes.
+    """
+    if dt_value is None:
+        return None
+    if isinstance(dt_value, datetime):
+        # Strip timezone info if present
+        return dt_value.replace(tzinfo=None) if dt_value.tzinfo else dt_value
+    if isinstance(dt_value, str):
+        try:
+            # Handle ISO format with or without timezone
+            # Remove 'Z' suffix and any timezone offset for naive comparison
+            clean_str = dt_value.replace("Z", "").split("+")[0].split("-00:00")[0]
+            # Handle format: "2025-11-26 06:09:59" (SQLite default)
+            if "T" in clean_str:
+                return datetime.fromisoformat(clean_str)
+            else:
+                return datetime.strptime(clean_str, "%Y-%m-%d %H:%M:%S")
+        except (ValueError, AttributeError):
+            return None
+    return None
+
+
 def get_stats_from_db() -> Dict[str, Any]:
     """
-    Get real statistics from the database call_history table.
+    Get real statistics from the database.
+    Combines data from both call_history and call_dispositions tables.
     """
     db = get_db()
 
-    # Get today's date range
+    # Get today's date range (naive datetime for consistent comparisons)
     today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
 
-    # Get all call history
+    # Get call history from both tables
     all_calls = db.get_call_history(limit=1000)
+
+    # Also get call dispositions (where compliance system stores calls)
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT call_id, phone, disposition, reason, duration_seconds as duration, created_at "
+            "FROM call_dispositions ORDER BY created_at DESC LIMIT 1000"
+        )
+        dispositions = [dict(row) for row in cursor.fetchall()]
+
+    # Combine both sources (call_history takes priority if both exist)
+    seen_phones = set()
+    combined_calls = []
+
+    for call in all_calls:
+        phone = call.get("phone")
+        if phone:
+            seen_phones.add(phone)
+        combined_calls.append(call)
+
+    # Add dispositions that aren't already in call_history
+    for disp in dispositions:
+        # Map call_dispositions fields to call_history format
+        combined_calls.append(
+            {
+                "phone": disp.get("phone"),
+                "disposition": disp.get("disposition"),
+                "duration": disp.get("duration", 0),
+                "created_at": disp.get("created_at"),
+            }
+        )
 
     # Filter today's calls
     today_calls = []
-    for call in all_calls:
+    for call in combined_calls:
         try:
-            created_at = call.get("created_at")
-            if isinstance(created_at, str):
-                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            created_at = _parse_datetime_naive(call.get("created_at"))
             if created_at and created_at >= today_start:
                 today_calls.append(call)
         except Exception:
@@ -133,17 +189,22 @@ def get_stats_from_db() -> Dict[str, Any]:
     failed = sum(
         1
         for c in today_calls
-        if c.get("disposition") in ["failed", "no-answer", "busy"]
+        if c.get("disposition")
+        in [
+            "failed",
+            "no-answer",
+            "busy",
+            "COMPLIANCE_PRE_CALL_BLOCK",
+            "COMPLIANCE_OPT_OUT",
+        ]
     )
 
     # Calculate calls per hour (last 60 minutes)
     one_hour_ago = datetime.now() - timedelta(hours=1)
     calls_last_hour = 0
-    for call in all_calls:
+    for call in combined_calls:
         try:
-            created_at = call.get("created_at")
-            if isinstance(created_at, str):
-                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            created_at = _parse_datetime_naive(call.get("created_at"))
             if created_at and created_at >= one_hour_ago:
                 calls_last_hour += 1
         except Exception:
@@ -179,16 +240,35 @@ def get_stats_from_db() -> Dict[str, Any]:
 def get_recent_activity() -> List[Dict[str, Any]]:
     """
     Get recent call activity from database.
+    Combines data from both call_history and call_dispositions tables.
     """
     db = get_db()
     call_history = db.get_call_history(limit=20)
 
+    # Also get call dispositions
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT call_id as id, phone, disposition, duration_seconds as duration, created_at "
+            "FROM call_dispositions ORDER BY created_at DESC LIMIT 20"
+        )
+        dispositions = [dict(row) for row in cursor.fetchall()]
+
+    # Combine and sort by created_at
+    combined = list(call_history) + dispositions
+
+    # Sort by created_at descending
+    def get_sort_key(call):
+        created_at = _parse_datetime_naive(call.get("created_at"))
+        return created_at if created_at else datetime.min
+
+    combined.sort(key=get_sort_key, reverse=True)
+    combined = combined[:20]  # Limit to 20 most recent
+
     activities = []
-    for call in call_history:
+    for call in combined:
         try:
-            created_at = call.get("created_at")
-            if isinstance(created_at, str):
-                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            created_at = _parse_datetime_naive(call.get("created_at"))
 
             if created_at:
                 time_diff = datetime.now() - created_at
@@ -202,7 +282,7 @@ def get_recent_activity() -> List[Dict[str, Any]]:
                 time_ago = "just now"
 
             # Format duration
-            duration = call.get("duration", 0)
+            duration = call.get("duration", 0) or 0
             if duration > 0:
                 mins = duration // 60
                 secs = duration % 60
@@ -229,9 +309,21 @@ def get_recent_activity() -> List[Dict[str, Any]]:
 def get_hourly_calls_data() -> List[Dict[str, Any]]:
     """
     Get hourly call data for the last 24 hours from database.
+    Combines data from both call_history and call_dispositions tables.
     """
     db = get_db()
     all_calls = db.get_call_history(limit=5000)
+
+    # Also get call dispositions
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT phone, created_at FROM call_dispositions ORDER BY created_at DESC LIMIT 5000"
+        )
+        dispositions = [dict(row) for row in cursor.fetchall()]
+
+    # Combine both sources
+    combined_calls = list(all_calls) + dispositions
 
     # Initialize hourly buckets
     now = datetime.now()
@@ -242,11 +334,9 @@ def get_hourly_calls_data() -> List[Dict[str, Any]]:
         hourly_data[hour_key] = 0
 
     # Count calls per hour
-    for call in all_calls:
+    for call in combined_calls:
         try:
-            created_at = call.get("created_at")
-            if isinstance(created_at, str):
-                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            created_at = _parse_datetime_naive(call.get("created_at"))
 
             if created_at and created_at >= now - timedelta(hours=24):
                 hour_key = created_at.strftime("%H:00")
@@ -506,8 +596,6 @@ def main():
         st.caption(
             "No call data in the last 24 hours. Start a campaign to see activity."
         )
-
-
 
     # Footer spacing
     st.markdown("<br>" * 2, unsafe_allow_html=True)

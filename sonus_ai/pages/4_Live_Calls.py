@@ -319,115 +319,41 @@ else:
                         else:
                             st.error("Failed to take over")
 
-                # Listen button
-                listen_key = f"listen_{call_sid}"
-                if st.button(
-                    "🎧 Listen",
-                    key=listen_key,
-                    use_container_width=True,
-                    type="secondary",
-                ):
-                    st.session_state[f"listening_{call_sid}"] = True
-                    st.rerun()
+                # Inline Listen button with audio player
+                import streamlit.components.v1 as components
 
-                # Show audio player if listening
-                if st.session_state.get(f"listening_{call_sid}"):
-                    st.markdown("**🔊 Live Audio**")
-                    # Get WebSocket URL for this call
-                    ws_url = f"wss://dialer.ringai.us/media/listen/{call_sid}"
+                # Use a clean ID for JavaScript (no dashes)
+                clean_id = call_sid[:8].replace("-", "")
+                ws_url = f"wss://dialer.ringai.us/media/listen/{call_sid}"
 
-                    # Inject JavaScript audio player
-                    import streamlit.components.v1 as components
-
-                    audio_player_html = f'''
-                    <div id="audio-status-{call_sid[:8]}" style="padding: 10px; background: #1a1a2e; border-radius: 8px; margin: 5px 0;">
-                        <div style="color: #00ff88; font-size: 12px; margin-bottom: 5px;">● Listening to call...</div>
-                        <div id="audio-level-{call_sid[:8]}" style="height: 4px; background: #333; border-radius: 2px; overflow: hidden;">
-                            <div id="level-bar-{call_sid[:8]}" style="height: 100%; width: 0%; background: linear-gradient(90deg, #00ff88, #00ccff); transition: width 0.1s;"></div>
-                        </div>
-                        <button onclick="stopListening_{call_sid[:8]}()" style="margin-top: 8px; padding: 4px 12px; background: #ff4444; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px;">Stop</button>
+                audio_player_html = f'''
+                <div style="display:flex;align-items:center;gap:8px;padding:8px;background:#1e1e2e;border-radius:6px;">
+                    <button id="btn_{clean_id}" onclick="toggle_{clean_id}()" style="padding:6px 14px;background:#3b82f6;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;">🎧 Listen</button>
+                    <span id="st_{clean_id}" style="color:#888;font-size:11px;"></span>
+                    <div style="flex:1;height:5px;background:#333;border-radius:3px;overflow:hidden;min-width:60px;">
+                        <div id="bar_{clean_id}" style="height:100%;width:0%;background:linear-gradient(90deg,#00ff88,#00ccff);transition:width 0.1s;"></div>
                     </div>
-                    <script>
-                        (function() {{
-                            const callSid = "{call_sid}";
-                            const wsUrl = "{ws_url}";
-                            let audioContext = null;
-                            let ws = null;
-                            
-                            // Mulaw decode table
-                            const MULAW_DECODE = new Int16Array(256);
-                            for (let i = 0; i < 256; i++) {{
-                                let m = ~i;
-                                let sign = (m & 0x80) ? -1 : 1;
-                                let exponent = (m >> 4) & 0x07;
-                                let mantissa = m & 0x0F;
-                                let sample = ((mantissa << 3) + 0x84) << exponent;
-                                MULAW_DECODE[i] = sign * (sample - 0x84);
-                            }}
-                            
-                            function decodeMulaw(base64) {{
-                                const bytes = atob(base64);
-                                const samples = new Float32Array(bytes.length);
-                                for (let i = 0; i < bytes.length; i++) {{
-                                    samples[i] = MULAW_DECODE[bytes.charCodeAt(i) & 0xFF] / 32768.0;
-                                }}
-                                return samples;
-                            }}
-                            
-                            function initAudio() {{
-                                if (!audioContext) {{
-                                    audioContext = new (window.AudioContext || window.webkitAudioContext)({{sampleRate: 8000}});
-                                }}
-                                return audioContext;
-                            }}
-                            
-                            function playAudio(samples) {{
-                                const ctx = initAudio();
-                                const buffer = ctx.createBuffer(1, samples.length, 8000);
-                                buffer.getChannelData(0).set(samples);
-                                const source = ctx.createBufferSource();
-                                source.buffer = buffer;
-                                source.connect(ctx.destination);
-                                source.start();
-                                
-                                // Update level bar
-                                const maxSample = Math.max(...samples.map(Math.abs));
-                                const levelBar = document.getElementById("level-bar-{call_sid[:8]}");
-                                if (levelBar) {{
-                                    levelBar.style.width = (maxSample * 100) + "%";
-                                }}
-                            }}
-                            
-                            function connect() {{
-                                ws = new WebSocket(wsUrl);
-                                ws.onopen = () => console.log("Connected to call audio");
-                                ws.onmessage = (event) => {{
-                                    try {{
-                                        const msg = JSON.parse(event.data);
-                                        if (msg.type === "audio" && msg.payload) {{
-                                            const samples = decodeMulaw(msg.payload);
-                                            playAudio(samples);
-                                        }}
-                                    }} catch(e) {{ console.error(e); }}
-                                }};
-                                ws.onclose = () => {{
-                                    const status = document.getElementById("audio-status-{call_sid[:8]}");
-                                    if (status) status.querySelector("div").textContent = "○ Disconnected";
-                                }};
-                            }}
-                            
-                            window.stopListening_{call_sid[:8]} = function() {{
-                                if (ws) ws.close();
-                                if (audioContext) audioContext.close();
-                                const status = document.getElementById("audio-status-{call_sid[:8]}");
-                                if (status) status.remove();
-                            }};
-                            
-                            connect();
-                        }})();
-                    </script>
-                    '''
-                    components.html(audio_player_html, height=80)
+                </div>
+                <script>
+                (function(){{
+                    var id="{clean_id}",wsUrl="{ws_url}",ws,ctx,gain,nxt=0,on=false;
+                    var M=new Int16Array(256);
+                    for(var i=0;i<256;i++){{var m=i^255,s=(m&128)?-1:1,e=(m>>4)&7,t=m&15;M[i]=s*(((t<<3)+132)<<e)-s*132;}}
+                    function dec(b){{var d=atob(b),o=new Float32Array(d.length);for(var i=0;i<d.length;i++)o[i]=M[d.charCodeAt(i)&255]/32768;return o;}}
+                    function rs(s,r){{var R=r/8000,L=Math.round(s.length*R),o=new Float32Array(L);for(var i=0;i<L;i++){{var p=i/R,f=p|0;o[i]=s[f]*(1-p+f)+(s[f+1]||s[f])*(p-f);}}return o;}}
+                    function play(smp){{if(!ctx)return;var r=rs(smp,ctx.sampleRate),b=ctx.createBuffer(1,r.length,ctx.sampleRate);b.getChannelData(0).set(r);var src=ctx.createBufferSource();src.buffer=b;src.connect(gain);var now=ctx.currentTime;if(nxt<now)nxt=now;src.start(nxt);nxt+=b.duration;var mx=0;for(var x of smp)if(Math.abs(x)>mx)mx=Math.abs(x);document.getElementById("bar_"+id).style.width=Math.min(mx*150,100)+"%";}}
+                    window["toggle_"+id]=async function(){{
+                        if(on){{if(ws)ws.close();if(ctx)ctx.close();ws=ctx=null;on=false;document.getElementById("btn_"+id).textContent="🎧 Listen";document.getElementById("btn_"+id).style.background="#3b82f6";document.getElementById("st_"+id).textContent="";document.getElementById("bar_"+id).style.width="0%";return;}}
+                        ctx=new(window.AudioContext||window.webkitAudioContext)();gain=ctx.createGain();gain.gain.value=5;gain.connect(ctx.destination);
+                        ws=new WebSocket(wsUrl);var n=0,snd=0;
+                        ws.onopen=function(){{on=true;document.getElementById("btn_"+id).textContent="⏹ Stop";document.getElementById("btn_"+id).style.background="#ef4444";document.getElementById("st_"+id).textContent="Connected";}};
+                        ws.onmessage=async function(e){{var m=JSON.parse(e.data);if(m.type==="audio"&&m.payload){{n++;var smp=dec(m.payload);if(smp.some(function(x){{return Math.abs(x)>0.01;}}))snd++;if(ctx.state==="suspended")await ctx.resume();play(smp);document.getElementById("st_"+id).textContent=m.source+" "+n+"/"+snd;}}}};
+                        ws.onclose=function(){{on=false;document.getElementById("btn_"+id).textContent="🎧 Listen";document.getElementById("btn_"+id).style.background="#3b82f6";}};
+                    }};
+                }})();
+                </script>
+                '''
+                components.html(audio_player_html, height=45)
 
                 # Hangup button
                 if st.button(

@@ -469,7 +469,19 @@ async def voice_status(request: Request) -> Response:
         lead_id = int(lead_id_str) if lead_id_str else None
         campaign_id = int(campaign_id_str) if campaign_id_str else None
 
-        # Emit real-time events based on status
+        # Notify dialer of call status change for real-time state sync
+        # This is critical for keeping dialer bot states in sync with actual call states
+        try:
+            from core.dialer import handle_call_status_update
+
+            duration_int = int(duration_str) if duration_str else 0
+            handle_call_status_update(call_sid, call_status, duration_int)
+        except ImportError:
+            logger.debug("Dialer not available for status sync")
+        except Exception as e:
+            logger.warning(f"Failed to notify dialer of status change: {e}")
+
+        # Emit real-time events based on status (for dashboard WebSocket clients)
         if call_status == "ringing":
             logger.info(f"Call {call_sid} is ringing")
             emit_call_ringing(
