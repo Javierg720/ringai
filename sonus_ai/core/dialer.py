@@ -614,8 +614,8 @@ class PredictiveDialer:
                 lead_id=int(lead_id) if lead_id and lead_id.isdigit() else None,
             )
 
-                if is_blocked:
-                    log.info("dnc_blocked", phone_number=normalized, reason=reason)
+            if is_blocked:
+                log.info("dnc_blocked", phone_number=normalized, reason=reason)
                 return True
 
             return False
@@ -1002,6 +1002,11 @@ class PredictiveDialer:
             for bot in idle_bots:
                 if dispatched >= count:
                     break
+
+                # GROK FIX: Double-check state inside the loop to prevent race conditions
+                # State may have changed since we built the idle_bots list
+                if bot.state != BotState.IDLE:
+                    continue
 
                 campaign_id = bot.campaign_id
                 if not campaign_id:
