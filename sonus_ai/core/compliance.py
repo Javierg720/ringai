@@ -403,18 +403,77 @@ class ComplianceChecker:
             with db.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT reason FROM dnc_list WHERE phone = ?", (normalized,)
+                    "SELECT reason, added_by, added_at FROM dnc_list WHERE phone = ?",
+                    (normalized,),
                 )
                 row = cursor.fetchone()
 
                 if row:
-                    return True, row["reason"]
+                    reason = row["reason"] or "On DNC list"
+                    added_by = (
+                        row["added_by"] if "added_by" in row.keys() else "unknown"
+                    )
+                    log.debug(
+                        f"DNC hit for {normalized}: reason={reason}, added_by={added_by}"
+                    )
+                    return True, reason
                 return False, None
 
         except Exception as e:
             log.error(f"Error checking DNC list for {phone}: {e}")
             # Fail-safe: treat as on DNC on error
             return True, f"Database error: {e}"
+
+    def log_dnc_check_audit(
+        self,
+        phone: str,
+        is_blocked: bool,
+        reason: Optional[str] = None,
+        campaign_id: Optional[str] = None,
+        lead_id: Optional[str] = None,
+    ) -> None:
+        """
+        Log a DNC check to the compliance audit trail.
+
+        All DNC checks should be logged for TCPA compliance documentation.
+        This creates an audit trail that can be used to demonstrate
+        due diligence in DNC compliance.
+
+        Args:
+            phone: Phone number that was checked
+            is_blocked: Whether the number was blocked
+            reason: Reason for the block (if blocked)
+            campaign_id: Associated campaign ID
+            lead_id: Associated lead ID
+        """
+        normalized = self.normalize_phone(phone)
+
+        try:
+            db = get_db()
+            with db.get_connection() as conn:
+                cursor = conn.cursor()
+
+                violation_type = "DNC_BLOCKED" if is_blocked else "DNC_CHECK_PASSED"
+                violation_reason = (
+                    reason if is_blocked else "Number not on DNC list - call allowed"
+                )
+                call_id = None
+                if campaign_id or lead_id:
+                    call_id = f"campaign_{campaign_id or 'unknown'}_lead_{lead_id or 'unknown'}"
+
+                cursor.execute(
+                    """
+                    INSERT INTO compliance_violations
+                    (phone, violation_type, violation_reason, call_id)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (normalized, violation_type, violation_reason, call_id),
+                )
+
+            log.debug(f"DNC audit logged: {normalized} - {violation_type}")
+
+        except Exception as e:
+            log.error(f"Error logging DNC audit for {phone}: {e}")
 
     def check_number(self, phone: str) -> Tuple[bool, str]:
         """
@@ -473,9 +532,93 @@ class ComplianceChecker:
 
             log.info(f"Added {normalized} to DNC list: {reason}")
 
+            # Log the DNC addition to audit trail
+            self._log_violation(
+                normalized, "DNC_ADDED", f"Added to DNC: {reason} (by {added_by})"
+            )
+
         except Exception as e:
             log.error(f"Error adding {phone} to DNC: {e}")
             raise
+
+    def register_dnc_request(
+        self,
+        phone: str,
+        request_source: str = "customer_request",
+        call_id: Optional[str] = None,
+        transcript_snippet: Optional[str] = None,
+    ) -> bool:
+        """
+        Register a DNC request from any source.
+
+        Use this method when:
+        - A customer verbally requests to be removed during a call
+        - A customer sends an SMS with "STOP"
+        - A customer fills out a web form requesting removal
+        - An agent manually marks a number as DNC
+
+        This method:
+        1. Adds the number to the DNC list
+        2. Logs the request for compliance audit trail
+        3. Records any transcript evidence if available
+
+        Args:
+            phone: Phone number to add to DNC
+            request_source: Source of the request (customer_request, sms_stop,
+                          web_form, agent_manual, opt_out_detected)
+            call_id: Optional call ID where request was made
+            transcript_snippet: Optional transcript snippet with the request
+
+        Returns:
+            True if successfully registered, False otherwise
+        """
+        normalized = self.normalize_phone(phone)
+
+        try:
+            # Add to DNC list
+            self.add_to_dnc(
+                phone=normalized,
+                reason=f"DNC request via {request_source}",
+                added_by=request_source,
+            )
+
+            # Log the request with details
+            db = get_db()
+            with db.get_connection() as conn:
+                cursor = conn.cursor()
+
+                # Log to opt_outs table if we have transcript evidence
+                if transcript_snippet:
+                    cursor.execute(
+                        """
+                        INSERT INTO opt_outs
+                        (phone, transcript_snippet, detected_phrase, call_id)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (normalized, transcript_snippet, request_source, call_id),
+                    )
+
+                # Log to compliance_violations for audit trail
+                cursor.execute(
+                    """
+                    INSERT INTO compliance_violations
+                    (phone, violation_type, violation_reason, call_id)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        normalized,
+                        "DNC_REQUEST_REGISTERED",
+                        f"DNC request registered via {request_source}",
+                        call_id,
+                    ),
+                )
+
+            log.info(f"DNC request registered for {normalized} via {request_source}")
+            return True
+
+        except Exception as e:
+            log.error(f"Error registering DNC request for {phone}: {e}")
+            return False
 
     def remove_from_dnc(self, phone: str):
         """

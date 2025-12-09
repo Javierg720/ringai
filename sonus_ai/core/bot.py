@@ -150,6 +150,13 @@ class Bot:
         )
         self.interrupt_grace_period: float = 0.3  # Seconds to ignore interrupts after bot starts speaking (echo protection)
 
+        # Deepgram reconnection state
+        self._deepgram_is_connected = False
+        self._deepgram_is_reconnecting = False
+        self._deepgram_reconnect_attempts = 0
+        self._deepgram_should_stay_connected = False
+        self._deepgram_reconnect_lock = asyncio.Lock()
+
         # Call type - "human" or "voicemail" - controls if SMS can be sent
         # Set by media_stream.py based on AMD detection result
         self.call_type: str = (
@@ -241,7 +248,12 @@ questions when needed. Your goal is to help the caller efficiently."""
         await self.speak(greeting)
 
     async def _start_stt_stream(self):
-        """Initialize Deepgram streaming STT using async websocket API"""
+        """Initialize Deepgram streaming STT using async websocket API with reconnection support."""
+        self._deepgram_should_stay_connected = True
+        await self._do_connect_deepgram()
+
+    async def _do_connect_deepgram(self) -> bool:
+        """Internal method to connect to Deepgram with error handling."""
         try:
             # Store event loop reference for thread-safe callbacks
             self._loop = asyncio.get_running_loop()
@@ -271,37 +283,83 @@ questions when needed. Your goal is to help the caller efficiently."""
                 LiveTranscriptionEvents.SpeechStarted, self._on_speech_started_async
             )
             self.deepgram_connection.on(
-                LiveTranscriptionEvents.Error, self._on_deepgram_error
+                LiveTranscriptionEvents.Error, self._on_deepgram_error_with_reconnect
+            )
+            self.deepgram_connection.on(
+                LiveTranscriptionEvents.Close, self._on_deepgram_close_with_reconnect
             )
 
             # Start connection (async method)
             if not await self.deepgram_connection.start(options):
                 raise Exception("Failed to start Deepgram connection")
 
-            # Start audio streaming task
-            self.stt_task = asyncio.create_task(self._stream_audio_to_stt())
+            self._deepgram_is_connected = True
+            self._deepgram_reconnect_attempts = 0  # Reset on successful connect
+
+            # Start audio streaming task (only if not already running)
+            if self.stt_task is None or self.stt_task.done():
+                self.stt_task = asyncio.create_task(self._stream_audio_to_stt())
 
             log.info(f"Bot {self.bot_id} STT streaming started")
+            return True
 
         except Exception as e:
             log.error(f"Failed to start STT: {e}")
+            self._deepgram_is_connected = False
             raise
 
     async def _stream_audio_to_stt(self):
-        """Stream audio from buffer to Deepgram"""
+        """Stream audio from buffer to Deepgram with reconnection handling.
+
+        Wraps WebSocket send() calls in try/except to catch disconnects
+        and trigger automatic reconnection.
+        """
         try:
             while self.state not in [BotState.ENDED, BotState.IDLE]:
                 try:
                     audio_chunk = await asyncio.wait_for(
                         self.audio_buffer.get(), timeout=0.1
                     )
+
+                    # Skip sending if we're reconnecting
+                    if (
+                        self._deepgram_is_reconnecting
+                        or not self._deepgram_is_connected
+                    ):
+                        # Trigger reconnect if not already in progress
+                        if (
+                            not self._deepgram_is_reconnecting
+                            and self._deepgram_should_stay_connected
+                        ):
+                            asyncio.create_task(self._handle_deepgram_disconnect())
+                        continue
+
                     if self.deepgram_connection:
-                        await self.deepgram_connection.send(audio_chunk)
+                        try:
+                            await self.deepgram_connection.send(audio_chunk)
+                        except Exception as send_error:
+                            # WebSocket send failed - likely disconnected
+                            log.warning(
+                                f"Bot {self.bot_id}: Deepgram send failed: {send_error}"
+                            )
+                            self._deepgram_is_connected = False
+                            if (
+                                not self._deepgram_is_reconnecting
+                                and self._deepgram_should_stay_connected
+                            ):
+                                asyncio.create_task(self._handle_deepgram_disconnect())
+
                 except asyncio.TimeoutError:
                     continue
                 except Exception as e:
                     log.error(f"Audio streaming error: {e}")
-                    break
+                    # Don't break immediately - try to reconnect
+                    if self._deepgram_should_stay_connected:
+                        self._deepgram_is_connected = False
+                        if not self._deepgram_is_reconnecting:
+                            asyncio.create_task(self._handle_deepgram_disconnect())
+                    else:
+                        break
         except Exception as e:
             log.error(f"STT streaming task failed: {e}")
 
@@ -434,9 +492,96 @@ questions when needed. Your goal is to help the caller efficiently."""
             log.error(f"Transcript handler error: {e}")
 
     def _on_deepgram_error(self, *args, **kwargs):
-        """Handle Deepgram errors"""
+        """Handle Deepgram errors (legacy, no reconnect)"""
         error = kwargs.get("error")
         log.error(f"Deepgram error: {error}")
+
+    async def _on_deepgram_error_with_reconnect(self, *args, **kwargs):
+        """Handle Deepgram WebSocket errors with automatic reconnection."""
+        error = args[1] if len(args) > 1 else kwargs.get("error", "Unknown error")
+        log.error(f"Deepgram WebSocket error: {error}")
+        self._deepgram_is_connected = False
+
+        # Trigger reconnection if we should stay connected
+        if self._deepgram_should_stay_connected and not self._deepgram_is_reconnecting:
+            log.info(
+                f"Bot {self.bot_id}: Initiating Deepgram reconnection due to WebSocket error"
+            )
+            asyncio.create_task(self._handle_deepgram_disconnect())
+
+    async def _on_deepgram_close_with_reconnect(self, *args, **kwargs):
+        """Handle Deepgram WebSocket close with automatic reconnection."""
+        close_info = args[1] if len(args) > 1 else kwargs.get("close", {})
+        log.warning(f"Deepgram WebSocket closed: {close_info}")
+        self._deepgram_is_connected = False
+
+        # Trigger reconnection if we should stay connected
+        if self._deepgram_should_stay_connected and not self._deepgram_is_reconnecting:
+            log.info(
+                f"Bot {self.bot_id}: Initiating Deepgram reconnection due to WebSocket close"
+            )
+            asyncio.create_task(self._handle_deepgram_disconnect())
+
+    async def _handle_deepgram_disconnect(self) -> bool:
+        """Handle Deepgram WebSocket disconnect with reconnection.
+
+        Implements exponential backoff: 1s, 2s, 4s (max 3 attempts).
+
+        Returns:
+            True if reconnection succeeded, False otherwise.
+        """
+        MAX_RETRIES = 3
+
+        async with self._deepgram_reconnect_lock:
+            if self._deepgram_is_reconnecting or self._deepgram_is_connected:
+                return self._deepgram_is_connected
+
+            self._deepgram_is_reconnecting = True
+
+        try:
+            for attempt in range(MAX_RETRIES):
+                if not self._deepgram_should_stay_connected:
+                    break
+
+                self._deepgram_reconnect_attempts += 1
+                backoff = 2**attempt  # 1s, 2s, 4s
+
+                log.warning(
+                    f"Deepgram disconnected, reconnecting in {backoff}s "
+                    f"(attempt {attempt + 1}/{MAX_RETRIES})"
+                )
+
+                await asyncio.sleep(backoff)
+
+                if not self._deepgram_should_stay_connected:
+                    break
+
+                # Clean up old connection before reconnecting
+                await self._cleanup_old_deepgram_connection()
+
+                try:
+                    await self._do_connect_deepgram()
+                    log.info(f"Bot {self.bot_id}: Deepgram reconnected successfully")
+                    return True
+                except Exception as e:
+                    log.error(f"Deepgram reconnect failed: {e}")
+
+            log.error(f"Bot {self.bot_id}: Deepgram reconnect failed after max retries")
+            return False
+
+        finally:
+            self._deepgram_is_reconnecting = False
+
+    async def _cleanup_old_deepgram_connection(self):
+        """Clean up old Deepgram WebSocket connection before reconnecting."""
+        if self.deepgram_connection:
+            try:
+                log.debug(f"Bot {self.bot_id}: Cleaning up old Deepgram connection")
+                await self.deepgram_connection.finish()
+            except Exception as e:
+                log.debug(f"Error cleaning up old Deepgram connection: {e}")
+            finally:
+                self.deepgram_connection = None
 
     async def _generate_greeting(self) -> str:
         """Generate initial greeting using LLM"""
@@ -798,6 +943,10 @@ questions when needed. Your goal is to help the caller efficiently."""
         # Stop audio streaming
         self.is_speaking = False
 
+        # Prevent Deepgram auto-reconnection during cleanup
+        self._deepgram_should_stay_connected = False
+        self._deepgram_is_connected = False
+
         # Clean up STT
         if self.stt_task and not self.stt_task.done():
             self.stt_task.cancel()
@@ -807,6 +956,8 @@ questions when needed. Your goal is to help the caller efficiently."""
                 await self.deepgram_connection.finish()
             except Exception as e:
                 log.error(f"Deepgram cleanup error: {e}")
+            finally:
+                self.deepgram_connection = None
 
         # Generate disposition
         disposition = await self._auto_disposition()

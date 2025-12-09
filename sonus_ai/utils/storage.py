@@ -860,6 +860,80 @@ class DatabaseManager:
             cursor.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_campaign_call_stats(self, campaign_id: int) -> Dict[str, Any]:
+        """Get call statistics for a campaign from call_history table.
+
+        This provides accurate counts based on actual call records,
+        not the cached counts in the campaigns table.
+
+        Args:
+            campaign_id: Campaign ID
+
+        Returns:
+            Dictionary with:
+                - total_calls: Total number of calls made
+                - answered: Number of calls with answered/short_call disposition
+                - leads_called: Number of unique leads called
+                - avg_duration: Average call duration in seconds
+                - total_duration: Total call duration in seconds
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Get aggregate stats
+            cursor.execute(
+                """
+                SELECT 
+                    COUNT(*) as total_calls,
+                    COUNT(CASE WHEN disposition IN ('answered', 'short_call') THEN 1 END) as answered,
+                    COUNT(DISTINCT lead_id) as leads_called,
+                    COALESCE(AVG(duration), 0) as avg_duration,
+                    COALESCE(SUM(duration), 0) as total_duration
+                FROM call_history
+                WHERE campaign_id = ?
+                """,
+                (campaign_id,),
+            )
+            row = cursor.fetchone()
+
+            if row:
+                return {
+                    "total_calls": row[0] or 0,
+                    "answered": row[1] or 0,
+                    "leads_called": row[2] or 0,
+                    "avg_duration": float(row[3] or 0),
+                    "total_duration": int(row[4] or 0),
+                }
+            return {
+                "total_calls": 0,
+                "answered": 0,
+                "leads_called": 0,
+                "avg_duration": 0.0,
+                "total_duration": 0,
+            }
+
+    def get_leads_called_count(self, campaign_id: int) -> int:
+        """Get count of unique leads that have been called for a campaign.
+
+        Args:
+            campaign_id: Campaign ID
+
+        Returns:
+            Number of unique leads with call records
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT COUNT(DISTINCT lead_id) 
+                FROM call_history 
+                WHERE campaign_id = ? AND lead_id IS NOT NULL
+                """,
+                (campaign_id,),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
     # ==================== AGENTS CRUD ====================
 
     def create_agent(
@@ -1068,6 +1142,113 @@ class DatabaseManager:
                 phones,
             )
             return {row[0] for row in cursor.fetchall()}
+
+    def is_on_dnc_list(self, phone: str) -> Tuple[bool, Optional[str]]:
+        """Check if phone number is on DNC list with reason.
+
+        This is the primary method for DNC checks during dialing.
+        Returns both the status and the reason for audit trails.
+
+        Args:
+            phone: Phone number to check (should be normalized)
+
+        Returns:
+            Tuple of (is_on_dnc, reason) - reason is None if not on DNC
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT reason, added_by, added_at FROM dnc_list WHERE phone = ?",
+                (phone,),
+            )
+            row = cursor.fetchone()
+            if row:
+                reason = row[0] or "On DNC list"
+                return True, reason
+            return False, None
+
+    def update_lead_status(
+        self, lead_id: int, status: str, reason: Optional[str] = None
+    ) -> bool:
+        """Update lead status with optional reason tracking.
+
+        Used for marking leads as dnc_blocked, completed, failed, etc.
+
+        Args:
+            lead_id: Lead ID to update
+            status: New status (new, dialing, completed, failed, dnc_blocked, etc.)
+            reason: Optional reason for status change
+
+        Returns:
+            True if updated successfully, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE leads SET status = ? WHERE id = ?", (status, lead_id)
+            )
+            return cursor.rowcount > 0
+
+    def get_lead_id_by_phone(self, phone: str) -> Optional[int]:
+        """Get lead ID by phone number.
+
+        Args:
+            phone: Phone number to look up
+
+        Returns:
+            Lead ID if found, None otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM leads WHERE phone = ?", (phone,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def log_dnc_check(
+        self,
+        phone: str,
+        is_blocked: bool,
+        reason: Optional[str] = None,
+        campaign_id: Optional[int] = None,
+        lead_id: Optional[int] = None,
+    ) -> Optional[int]:
+        """Log a DNC check for compliance audit trail.
+
+        All DNC checks should be logged for TCPA compliance documentation.
+
+        Args:
+            phone: Phone number checked
+            is_blocked: Whether the call was blocked
+            reason: Reason for block (if blocked)
+            campaign_id: Associated campaign ID
+            lead_id: Associated lead ID
+
+        Returns:
+            Log entry ID if successful, None otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO compliance_violations
+                (phone, violation_type, violation_reason, call_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    phone,
+                    "DNC_CHECK" if not is_blocked else "DNC_BLOCKED",
+                    reason
+                    or (
+                        "Blocked - on DNC list"
+                        if is_blocked
+                        else "Allowed - not on DNC"
+                    ),
+                    f"campaign_{campaign_id}_lead_{lead_id}"
+                    if campaign_id and lead_id
+                    else None,
+                ),
+            )
+            return cursor.lastrowid
 
     # ==================== SETTINGS CRUD ====================
 

@@ -28,6 +28,13 @@ from tenacity import (
     retry_if_exception_type,
 )
 
+# WebSocket exceptions for reconnection handling
+try:
+    from websockets.exceptions import ConnectionClosed as WebSocketConnectionClosed
+except ImportError:
+    # Fallback if websockets is not installed - use base Exception
+    WebSocketConnectionClosed = Exception  # type: ignore
+
 # Note: MemoryManager removed - training mode functionality deprecated
 # Agents are now edited via the UI, not via voice commands
 
@@ -536,12 +543,14 @@ class DeepgramSTTProvider:
     - Audio buffering during reconnection to prevent data loss
     - Connection state tracking
     - Configurable retry limits
+    - Proper cleanup of old connections before reconnecting
+    - Graceful degradation if reconnect fails
     """
 
     # Reconnection constants
-    MAX_RECONNECT_ATTEMPTS = 5
-    INITIAL_BACKOFF_MS = 100  # Start with 100ms
-    MAX_BACKOFF_MS = 5000  # Cap at 5 seconds
+    MAX_RECONNECT_ATTEMPTS = 3  # Max 3 attempts as requested
+    INITIAL_BACKOFF_S = 1.0  # Start with 1 second
+    MAX_BACKOFF_S = 4.0  # Cap at 4 seconds (1s, 2s, 4s pattern)
     AUDIO_BUFFER_MAX_SIZE = 50  # Max audio chunks to buffer during reconnect
 
     def __init__(
@@ -633,30 +642,47 @@ class DeepgramSTTProvider:
             return False
 
     async def _handle_error(self, *args, **kwargs):
-        """Handle Deepgram WebSocket errors."""
+        """Handle Deepgram WebSocket errors with automatic reconnection."""
         error = args[1] if len(args) > 1 else kwargs.get("error", "Unknown error")
         log.error(f"Deepgram WebSocket error: {error}")
         self._is_connected = False
 
-        # Trigger reconnection
-        if self._should_stay_connected:
-            asyncio.create_task(self._reconnect())
+        # Trigger reconnection if we should stay connected
+        if self._should_stay_connected and not self._is_reconnecting:
+            log.info("Initiating Deepgram reconnection due to WebSocket error")
+            asyncio.create_task(self._handle_deepgram_disconnect())
 
     async def _handle_close(self, *args, **kwargs):
-        """Handle Deepgram WebSocket close."""
+        """Handle Deepgram WebSocket close with automatic reconnection."""
         close_info = args[1] if len(args) > 1 else kwargs.get("close", {})
         log.warning(f"Deepgram WebSocket closed: {close_info}")
         self._is_connected = False
 
         # Trigger reconnection if we should stay connected
-        if self._should_stay_connected:
-            asyncio.create_task(self._reconnect())
+        if self._should_stay_connected and not self._is_reconnecting:
+            log.info("Initiating Deepgram reconnection due to WebSocket close")
+            asyncio.create_task(self._handle_deepgram_disconnect())
 
-    async def _reconnect(self):
-        """Attempt to reconnect with exponential backoff."""
+    async def _handle_deepgram_disconnect(self) -> bool:
+        """Handle Deepgram WebSocket disconnect with reconnection.
+
+        This is the main entry point for reconnection logic, providing
+        a clean interface that wraps the internal _reconnect method.
+
+        Returns:
+            True if reconnection succeeded, False otherwise.
+        """
+        return await self._reconnect()
+
+    async def _reconnect(self) -> bool:
+        """Attempt to reconnect with exponential backoff.
+
+        Returns:
+            True if reconnection succeeded, False otherwise.
+        """
         async with self._reconnect_lock:
             if self._is_reconnecting or self._is_connected:
-                return
+                return self._is_connected
 
             self._is_reconnecting = True
 
@@ -668,39 +694,58 @@ class DeepgramSTTProvider:
             ):
                 self._reconnect_attempts += 1
 
-                # Calculate backoff with exponential increase
-                backoff_ms = min(
-                    self.INITIAL_BACKOFF_MS * (2 ** (self._reconnect_attempts - 1)),
-                    self.MAX_BACKOFF_MS,
+                # Calculate backoff: 1s, 2s, 4s (exponential with base 2)
+                backoff_s = min(
+                    self.INITIAL_BACKOFF_S * (2 ** (self._reconnect_attempts - 1)),
+                    self.MAX_BACKOFF_S,
                 )
 
-                log.info(
-                    f"Deepgram reconnect attempt {self._reconnect_attempts}/"
-                    f"{self.MAX_RECONNECT_ATTEMPTS} in {backoff_ms}ms"
+                log.warning(
+                    f"Deepgram disconnected, reconnecting in {backoff_s:.0f}s "
+                    f"(attempt {self._reconnect_attempts}/{self.MAX_RECONNECT_ATTEMPTS})"
                 )
 
-                await asyncio.sleep(backoff_ms / 1000)
+                await asyncio.sleep(backoff_s)
 
                 if not self._should_stay_connected:
                     break
 
+                # Clean up old connection before reconnecting
+                await self._cleanup_old_connection()
+
                 # Attempt reconnection
-                success = await self._do_connect()
+                try:
+                    success = await self._do_connect()
+                    if success:
+                        log.info(
+                            f"Deepgram reconnected successfully after "
+                            f"{self._reconnect_attempts} attempt(s)"
+                        )
+                        return True
+                except Exception as e:
+                    log.error(f"Deepgram reconnect attempt failed: {e}")
 
-                if success:
-                    log.info(
-                        f"Deepgram reconnected after {self._reconnect_attempts} attempts"
-                    )
-                    break
-
+            # All retries exhausted
             if not self._is_connected and self._should_stay_connected:
                 log.error(
-                    f"Deepgram failed to reconnect after "
-                    f"{self.MAX_RECONNECT_ATTEMPTS} attempts"
+                    f"Deepgram reconnect failed after {self.MAX_RECONNECT_ATTEMPTS} "
+                    f"retries - STT will be unavailable for this call"
                 )
+            return False
 
         finally:
             self._is_reconnecting = False
+
+    async def _cleanup_old_connection(self):
+        """Clean up old WebSocket connection before reconnecting."""
+        if self.connection:
+            try:
+                log.debug("Cleaning up old Deepgram connection before reconnect")
+                await self.connection.finish()
+            except Exception as e:
+                log.debug(f"Error cleaning up old Deepgram connection: {e}")
+            finally:
+                self.connection = None
 
     async def _flush_audio_buffer(self):
         """Send any buffered audio after reconnection."""
@@ -735,26 +780,44 @@ class DeepgramSTTProvider:
         log.info("Deepgram STT disconnected")
 
     async def send_audio(self, audio: bytes):
-        """Send audio to Deepgram with reconnection handling."""
+        """Send audio to Deepgram with reconnection handling.
+
+        Handles WebSocket disconnects gracefully by:
+        1. Buffering audio during reconnection
+        2. Triggering automatic reconnection on send failures
+        3. Logging errors without crashing
+        """
         # If reconnecting, buffer the audio
         if self._is_reconnecting or not self._is_connected:
             if len(self._audio_buffer) < self.AUDIO_BUFFER_MAX_SIZE:
                 self._audio_buffer.append(audio)
+            else:
+                log.debug("Audio buffer full, dropping oldest chunk")
             # Trigger reconnect if not already in progress
             if not self._is_reconnecting and self._should_stay_connected:
-                asyncio.create_task(self._reconnect())
+                asyncio.create_task(self._handle_deepgram_disconnect())
             return
 
         if self.connection:
             try:
                 await self.connection.send(audio)
+            except WebSocketConnectionClosed as e:
+                # WebSocket connection closed - trigger reconnection
+                log.warning(f"Deepgram WebSocket connection closed during send: {e}")
+                self._is_connected = False
+                # Buffer this audio chunk and trigger reconnect
+                if len(self._audio_buffer) < self.AUDIO_BUFFER_MAX_SIZE:
+                    self._audio_buffer.append(audio)
+                if self._should_stay_connected and not self._is_reconnecting:
+                    asyncio.create_task(self._handle_deepgram_disconnect())
             except Exception as e:
                 log.error(f"Deepgram send error: {e}")
                 self._is_connected = False
                 # Buffer this audio chunk and trigger reconnect
-                self._audio_buffer.append(audio)
-                if self._should_stay_connected:
-                    asyncio.create_task(self._reconnect())
+                if len(self._audio_buffer) < self.AUDIO_BUFFER_MAX_SIZE:
+                    self._audio_buffer.append(audio)
+                if self._should_stay_connected and not self._is_reconnecting:
+                    asyncio.create_task(self._handle_deepgram_disconnect())
 
     async def _handle_transcript(self, *args, **kwargs):
         """Handle transcript from Deepgram."""

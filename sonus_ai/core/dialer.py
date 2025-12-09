@@ -50,6 +50,7 @@ USE_SIGNALWIRE = True  # Always use SignalWire - Asterisk has been removed
 
 # Compliance checker for DNC/TCPA enforcement
 from core.compliance import get_compliance_checker
+from utils.storage import get_db
 
 log = logging.getLogger(__name__)
 
@@ -545,6 +546,114 @@ class PredictiveDialer:
         """Get current dialing ratio"""
         return self.ratio
 
+    # ========== DNC/TCPA Compliance Helpers ==========
+
+    def _normalize_phone(self, phone: str) -> str:
+        """Normalize phone number for DNC lookups.
+
+        Removes all non-numeric characters and handles US country code.
+
+        Args:
+            phone: Raw phone number string
+
+        Returns:
+            Normalized 10-digit phone number
+        """
+        # Remove all non-numeric characters
+        cleaned = re.sub(r"\D", "", phone)
+
+        # Handle US numbers with country code
+        if len(cleaned) == 11 and cleaned.startswith("1"):
+            return cleaned[1:]  # Remove country code
+
+        return cleaned
+
+    async def _check_dnc(
+        self,
+        phone_number: str,
+        campaign_id: Optional[str] = None,
+        lead_id: Optional[str] = None,
+    ) -> bool:
+        """Check if number is on Do Not Call list.
+
+        Performs DNC lookup and logs the check for compliance audit trail.
+        This is the primary pre-dial DNC check method.
+
+        Args:
+            phone_number: Phone number to check
+            campaign_id: Optional campaign ID for audit logging
+            lead_id: Optional lead ID for audit logging
+
+        Returns:
+            True if number is blocked (should NOT call), False if OK to call
+        """
+        # Normalize phone number for consistent lookups
+        normalized = self._normalize_phone(phone_number)
+
+        try:
+            # Get database for DNC lookup
+            db = get_db()
+
+            # Check internal DNC list
+            is_blocked, reason = db.is_on_dnc_list(normalized)
+
+            # Log the DNC check for compliance audit trail
+            db.log_dnc_check(
+                phone=normalized,
+                is_blocked=is_blocked,
+                reason=reason,
+                campaign_id=int(campaign_id)
+                if campaign_id and campaign_id.isdigit()
+                else None,
+                lead_id=int(lead_id) if lead_id and lead_id.isdigit() else None,
+            )
+
+            if is_blocked:
+                log.info(f"DNC blocked: {normalized} - {reason}")
+                return True
+
+            return False
+
+        except Exception as e:
+            # Fail-safe: log error but don't block calls on DB errors
+            # The compliance.check_number will also check DNC and has fail-safe
+            log.error(f"Error checking DNC for {normalized}: {e}")
+            return False
+
+    async def _mark_lead_dnc_blocked(self, lead: Lead) -> None:
+        """Mark a lead as blocked due to DNC list.
+
+        Updates the lead status to 'dnc_blocked' in the database.
+
+        Args:
+            lead: Lead to mark as DNC blocked
+        """
+        try:
+            db = get_db()
+
+            # Find lead ID by phone if we have a string lead_id
+            lead_db_id = None
+            if lead.lead_id.isdigit():
+                lead_db_id = int(lead.lead_id)
+            else:
+                # Look up by phone number
+                lead_db_id = db.get_lead_id_by_phone(
+                    self._normalize_phone(lead.phone_number)
+                )
+
+            if lead_db_id:
+                db.update_lead_status(
+                    lead_db_id, "dnc_blocked", "Number is on DNC list"
+                )
+                log.info(f"Marked lead {lead.lead_id} as dnc_blocked")
+            else:
+                log.warning(
+                    f"Could not find lead in database to mark as dnc_blocked: {lead.lead_id}"
+                )
+
+        except Exception as e:
+            log.error(f"Error marking lead {lead.lead_id} as dnc_blocked: {e}")
+
     # ========== TCPA Compliance Helpers ==========
 
     def _validate_caller_id(self, caller_id: str) -> Tuple[bool, str]:
@@ -1039,9 +1148,10 @@ class PredictiveDialer:
 
         Compliance checks performed (in order):
         1. Campaign validity check
-        2. Call frequency limits (daily/hourly per number)
-        3. Timezone calling hours (8am-9pm local)
-        4. DNC list and opt-out check
+        2. **PRE-DIAL DNC CHECK** - Check internal DNC list first
+        3. Call frequency limits (daily/hourly per number)
+        4. Timezone calling hours (8am-9pm local)
+        5. Full compliance check (DNC + TCPA time via compliance checker)
 
         Args:
             bot: Bot instance
@@ -1061,7 +1171,26 @@ class PredictiveDialer:
 
             campaign = self.campaigns[lead.campaign_id]
 
-            # CHECK 1: Call frequency limits (TCPA - max calls per day/hour)
+            # CHECK 1: PRE-DIAL DNC CHECK - Check internal DNC list first
+            # This is the primary DNC check with audit logging
+            if await self._check_dnc(lead.phone_number, lead.campaign_id, lead.lead_id):
+                log.warning(
+                    f"DNC BLOCK: {lead.phone_number} - Number is on DNC list "
+                    f"(campaign={campaign.campaign_id}, lead={lead.lead_id})"
+                )
+                # Mark lead as dnc_blocked in database
+                await self._mark_lead_dnc_blocked(lead)
+
+                # Record the blocked call attempt for compliance audit trail
+                self.stats.failed_calls_today += 1
+                campaign.failed_calls += 1
+                bot.failed_calls += 1
+
+                # DNC blocks are permanent - don't re-queue
+                self._cleanup_bot_after_block(bot)
+                return
+
+            # CHECK 2: Call frequency limits (TCPA - max calls per day/hour)
             freq_allowed, freq_reason = self._check_call_frequency(
                 lead.phone_number, campaign
             )
@@ -1074,7 +1203,7 @@ class PredictiveDialer:
                 self._cleanup_bot_after_block(bot)
                 return
 
-            # CHECK 2: Timezone calling hours (8am-9pm local time)
+            # CHECK 3: Timezone calling hours (8am-9pm local time)
             tz_allowed, tz_reason = self._check_timezone_calling_hours(
                 lead.phone_number
             )
@@ -1088,7 +1217,8 @@ class PredictiveDialer:
                 self._cleanup_bot_after_block(bot)
                 return
 
-            # CHECK 3: DNC list, TCPA compliance (existing compliance checker)
+            # CHECK 4: Full compliance check (DNC + TCPA time via compliance checker)
+            # This is a secondary check that also verifies calling hours
             # Violations can result in $500-$1500 fines per call under TCPA
             try:
                 allowed, reason = self.compliance.check_number(lead.phone_number)
@@ -1097,6 +1227,10 @@ class PredictiveDialer:
                         f"COMPLIANCE BLOCK: {lead.phone_number} - {reason} "
                         f"(campaign={campaign.campaign_id}, lead={lead.lead_id})"
                     )
+                    # Check if this is a DNC block and mark lead accordingly
+                    if "DNC" in reason.upper():
+                        await self._mark_lead_dnc_blocked(lead)
+
                     # Record the blocked call attempt for compliance audit trail
                     self.stats.failed_calls_today += 1
                     campaign.failed_calls += 1
@@ -1131,6 +1265,12 @@ class PredictiveDialer:
                 if hasattr(lead, "metadata") and lead.metadata:
                     business_name = lead.metadata.get("business_name", "")
 
+                # Check if recording is enabled
+                from utils.storage import get_db
+
+                _db = get_db()
+                recording_enabled = _db.get_setting("recording_enabled", False)
+
                 variables = {
                     "BOT_ID": bot.bot_id,
                     "LEAD_ID": lead.lead_id,
@@ -1141,6 +1281,7 @@ class PredictiveDialer:
                     "lead_name": lead_name,
                     "first_name": first_name,
                     "business_name": business_name,
+                    "record": recording_enabled,
                 }
 
                 if self.use_signalwire:
@@ -1185,6 +1326,18 @@ class PredictiveDialer:
 
                     # Record call attempt for TCPA frequency tracking
                     self._record_call_attempt(lead.phone_number, campaign.campaign_id)
+
+                    # Register callback for webhook status updates
+                    call_sid = bot.channel_id
+                    if call_sid:
+                        register_call_status_callback(
+                            call_sid,
+                            {
+                                "bot_id": bot.bot_id,
+                                "campaign_id": campaign.campaign_id,
+                                "lead_id": lead.lead_id,
+                            },
+                        )
 
                     log.info(f"Call initiated: {bot.bot_id} -> {lead.phone_number}")
                 else:
@@ -1334,48 +1487,95 @@ class PredictiveDialer:
         log.info("Stats loop stopped")
 
     async def _monitor_loop(self):
-        """Background task to monitor bot health and sync with actual call status"""
+        """Background task to monitor bot health and sync with actual call status from SignalWire.
+
+        This loop is CRITICAL for preventing bots from getting stuck in RINGING/TALKING states
+        when SignalWire calls complete but webhooks fail to fire.
+        """
         log.info("Monitor loop started")
 
         while not self.shutdown_event.is_set():
             try:
                 current_time = datetime.now()
 
-                # Get actual active calls from SignalWire
+                # Get actual active calls from SignalWire API
                 active_call_sids = set()
                 try:
                     from core.signalwire_manager import get_signalwire_manager
 
                     sw_manager = get_signalwire_manager()
                     active_call_sids = set(sw_manager.list_active_calls())
+                    log.debug(f"SignalWire active calls: {len(active_call_sids)}")
                 except Exception as e:
-                    log.debug(f"Could not get active calls from SignalWire: {e}")
+                    log.warning(f"Could not get active calls from SignalWire: {e}")
+                    # Continue with empty set - will use time-based fallback
+                    active_call_sids = set()
 
-                # Check for stuck bots and sync state
+                # Check for stuck bots and sync state with SignalWire
                 for bot in self.bots.values():
                     time_since_activity = (
                         current_time - bot.last_activity
                     ).total_seconds()
 
-                    # If bot is in a call state but call is not in SignalWire, reset it
+                    # If bot is in a call state, check if its call is still active in SignalWire
                     if bot.state in [
                         BotState.TALKING,
                         BotState.RINGING,
                         BotState.DIALING,
                     ]:
-                        # Check if call is still active (give 60 seconds grace period)
-                        if time_since_activity > 60 and not active_call_sids:
+                        bot_call_sid = bot.channel_id  # This is the SignalWire call_sid
+
+                        # Check if bot's specific call is still in SignalWire's active calls
+                        call_still_active = (
+                            bot_call_sid and bot_call_sid in active_call_sids
+                        )
+
+                        # If we got active calls from SignalWire and bot's call is NOT in the list,
+                        # the call has ended - reset the bot immediately
+                        if active_call_sids and bot_call_sid and not call_still_active:
                             log.info(
-                                f"Bot {bot.bot_id} call appears complete, resetting to IDLE"
+                                f"Bot {bot.bot_id} call {bot_call_sid} not in SignalWire active calls, "
+                                f"resetting to WRAPUP (state was {bot.state.value})"
                             )
-                            await self._wrapup_call(bot, "completed")
-                            bot.state = BotState.IDLE
+                            # Use proper wrapup to decrement counters
+                            bot.state = BotState.WRAPUP
                             bot.last_activity = datetime.now()
 
-                    # If bot hasn't had activity in 5 minutes, force reset
+                        # Fallback: If no call_sid or SignalWire API failed, use time-based detection
+                        # Reset after 30 seconds of no activity (calls should update last_activity frequently)
+                        elif time_since_activity > 30 and not call_still_active:
+                            log.warning(
+                                f"Bot {bot.bot_id} stuck in {bot.state.value} for {time_since_activity:.0f}s "
+                                f"with no SignalWire activity, resetting to WRAPUP"
+                            )
+                            bot.state = BotState.WRAPUP
+                            bot.last_activity = datetime.now()
+
+                    # If bot hasn't had activity in 5 minutes in any state, force reset
                     elif time_since_activity > 300:
-                        log.warning(f"Bot {bot.bot_id} appears stuck, resetting")
+                        log.warning(
+                            f"Bot {bot.bot_id} inactive for {time_since_activity:.0f}s, resetting"
+                        )
                         bot.state = BotState.ERROR
+
+                # Log summary stats
+                talking = sum(
+                    1 for b in self.bots.values() if b.state == BotState.TALKING
+                )
+                ringing = sum(
+                    1 for b in self.bots.values() if b.state == BotState.RINGING
+                )
+                dialing = sum(
+                    1 for b in self.bots.values() if b.state == BotState.DIALING
+                )
+                idle = sum(1 for b in self.bots.values() if b.state == BotState.IDLE)
+
+                if talking + ringing + dialing > 0 or len(active_call_sids) > 0:
+                    log.info(
+                        f"Monitor: bots={len(self.bots)} (idle={idle}, dialing={dialing}, "
+                        f"ringing={ringing}, talking={talking}), SignalWire active={len(active_call_sids)}, "
+                        f"leads_in_progress={len(self.leads_in_progress)}"
+                    )
 
                 await asyncio.sleep(10)  # Check every 10 seconds for faster recovery
 
@@ -1504,6 +1704,110 @@ class PredictiveDialer:
 
 # Singleton instance
 _dialer: Optional[PredictiveDialer] = None
+
+# Callback registry for external call status updates (from webhooks)
+_call_status_callbacks: Dict[str, Any] = {}
+
+
+def register_call_status_callback(call_sid: str, callback_data: Dict[str, Any]) -> None:
+    """
+    Register a callback for external call status updates.
+
+    Called by the webhook handler when a call is originated so we can
+    track the call_sid -> bot_id mapping.
+
+    Args:
+        call_sid: SignalWire call SID
+        callback_data: Dict with bot_id, campaign_id, lead_id
+    """
+    _call_status_callbacks[call_sid] = callback_data
+    log.debug(f"Registered callback for call {call_sid}: {callback_data}")
+
+
+def handle_call_status_update(call_sid: str, status: str, duration: int = 0) -> None:
+    """
+    Handle external call status update from webhook.
+
+    Called by /voice/status webhook to update dialer state in real-time.
+
+    Args:
+        call_sid: SignalWire call SID
+        status: Call status (ringing, in-progress, completed, busy, failed, no-answer)
+        duration: Call duration in seconds
+    """
+    global _dialer
+
+    if _dialer is None:
+        log.warning(f"Call status update for {call_sid} but dialer not initialized")
+        return
+
+    callback_data = _call_status_callbacks.get(call_sid)
+    if not callback_data:
+        log.debug(f"No callback registered for call {call_sid}")
+        return
+
+    bot_id = callback_data.get("bot_id")
+    if not bot_id or bot_id not in _dialer.bots:
+        log.debug(f"Bot {bot_id} not found for call {call_sid}")
+        return
+
+    bot = _dialer.bots[bot_id]
+
+    # Map SignalWire status to bot state
+    if status == "ringing":
+        if bot.state == BotState.DIALING:
+            bot.state = BotState.RINGING
+            bot.last_activity = datetime.now()
+            log.info(f"Bot {bot_id} state updated to RINGING (call {call_sid})")
+
+    elif status == "in-progress":
+        if bot.state in [BotState.DIALING, BotState.RINGING]:
+            bot.state = BotState.TALKING
+            bot.last_activity = datetime.now()
+            log.info(f"Bot {bot_id} state updated to TALKING (call {call_sid})")
+
+    elif status in ("completed", "busy", "failed", "no-answer"):
+        log.info(
+            f"Bot {bot_id} call ended: {status} (call {call_sid}, duration {duration}s)"
+        )
+
+        # Record call duration for stats
+        if duration > 0:
+            _dialer.call_durations.append(duration)
+
+        # Update success/failure stats
+        if status == "completed" and duration > 10:
+            bot.successful_calls += 1
+            _dialer.stats.successful_calls_today += 1
+            if bot.current_lead and bot.current_lead.campaign_id in _dialer.campaigns:
+                _dialer.campaigns[bot.current_lead.campaign_id].successful_calls += 1
+        elif status in ("busy", "failed", "no-answer"):
+            bot.failed_calls += 1
+            _dialer.stats.failed_calls_today += 1
+            if bot.current_lead and bot.current_lead.campaign_id in _dialer.campaigns:
+                _dialer.campaigns[bot.current_lead.campaign_id].failed_calls += 1
+
+        # Immediately decrement campaign concurrency to prevent counter leak
+        # This is critical - don't wait for bot worker loop
+        if bot.current_lead:
+            campaign_id = bot.current_lead.campaign_id
+            if campaign_id in _dialer.campaign_concurrency:
+                _dialer.campaign_concurrency[campaign_id] = max(
+                    0, _dialer.campaign_concurrency[campaign_id] - 1
+                )
+                log.debug(
+                    f"Decremented campaign {campaign_id} concurrency to {_dialer.campaign_concurrency[campaign_id]}"
+                )
+
+            # Remove from leads_in_progress
+            _dialer.leads_in_progress.discard(bot.current_lead.lead_id)
+
+        # Trigger wrapup (will be picked up by bot worker loop for final cleanup)
+        bot.state = BotState.WRAPUP
+        bot.last_activity = datetime.now()
+
+        # Clean up callback registration
+        _call_status_callbacks.pop(call_sid, None)
 
 
 def get_dialer() -> PredictiveDialer:

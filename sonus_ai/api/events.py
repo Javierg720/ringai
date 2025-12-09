@@ -345,23 +345,42 @@ class EventBroadcaster:
     - Automatic cleanup of dead connections
     - Memory-bounded event queues per subscriber
     - Statistics and monitoring
+    - Fire-and-forget async broadcasts
+    - High-volume event buffering via asyncio.Queue
     """
 
     _instance: Optional["EventBroadcaster"] = None
-    _lock = asyncio.Lock()
+    _instance_lock: Optional[asyncio.Lock] = None
+    _sync_instance_lock = __import__("threading").Lock()
+
+    # High-volume event buffer settings
+    EVENT_BUFFER_SIZE = 1000
 
     def __init__(self):
         self._subscribers: Dict[str, Subscriber] = {}
         self._subscriber_lock = asyncio.Lock()
+        self._listeners: Dict[str, Set[Callable]] = {}
+        self._listener_lock = asyncio.Lock()
         self._event_count = 0
         self._started_at = time.time()
         self._cleanup_task: Optional[asyncio.Task] = None
+        self._buffer_task: Optional[asyncio.Task] = None
+        self._event_buffer: Optional[asyncio.Queue] = None
+        self._use_buffering = False
+
+    @classmethod
+    def _get_instance_lock(cls) -> asyncio.Lock:
+        """Get or create the instance lock (must be called from async context)."""
+        if cls._instance_lock is None:
+            cls._instance_lock = asyncio.Lock()
+        return cls._instance_lock
 
     @classmethod
     async def get_instance(cls) -> "EventBroadcaster":
         """Get singleton instance (async-safe)."""
         if cls._instance is None:
-            async with cls._lock:
+            lock = cls._get_instance_lock()
+            async with lock:
                 if cls._instance is None:
                     cls._instance = cls()
                     # Start background cleanup task
@@ -372,9 +391,11 @@ class EventBroadcaster:
 
     @classmethod
     def get_instance_sync(cls) -> "EventBroadcaster":
-        """Get singleton instance (sync - creates if needed)."""
+        """Get singleton instance (sync - thread-safe)."""
         if cls._instance is None:
-            cls._instance = cls()
+            with cls._sync_instance_lock:
+                if cls._instance is None:
+                    cls._instance = cls()
         return cls._instance
 
     async def subscribe(
@@ -434,27 +455,51 @@ class EventBroadcaster:
         """
         self._event_count += 1
 
+        # Get a snapshot of subscribers under lock to minimize lock hold time
         async with self._subscriber_lock:
             if not self._subscribers:
-                return 0
+                subscribers_snapshot = []
+            else:
+                subscribers_snapshot = list(self._subscribers.values())
 
-            # Create tasks for all puts
-            tasks = []
-            for subscriber in self._subscribers.values():
-                tasks.append(subscriber.put(event))
+        if not subscribers_snapshot:
+            # Also emit to registered listeners
+            await self._emit_to_listeners(event)
+            return 0
 
-            # Execute all puts concurrently
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+        # Create tasks for all puts (outside lock for better concurrency)
+        tasks = [subscriber.put(event) for subscriber in subscribers_snapshot]
 
-            # Count successful deliveries
-            delivered = sum(1 for r in results if r is True)
+        # Execute all puts concurrently
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            if delivered > 0:
-                logger.debug(
-                    f"Broadcast {event.type.value}: delivered to {delivered}/{len(self._subscribers)} subscribers"
-                )
+        # Count successful deliveries
+        delivered = sum(1 for r in results if r is True)
 
-            return delivered
+        if delivered > 0:
+            logger.debug(
+                f"Broadcast {event.type.value}: delivered to {delivered}/{len(subscribers_snapshot)} subscribers"
+            )
+
+        # Also emit to registered listeners
+        await self._emit_to_listeners(event)
+
+        return delivered
+
+    async def broadcast_fire_and_forget(self, event: Event) -> None:
+        """
+        Fire-and-forget async broadcast - does not block caller.
+
+        Use this when you don't need to wait for delivery confirmation.
+        """
+        asyncio.create_task(self._safe_broadcast(event))
+
+    async def _safe_broadcast(self, event: Event) -> None:
+        """Safely broadcast event, catching any exceptions."""
+        try:
+            await self.broadcast(event)
+        except Exception as e:
+            logger.error(f"Error in fire-and-forget broadcast: {e}")
 
     def broadcast_sync(self, event: Event) -> None:
         """
@@ -465,10 +510,30 @@ class EventBroadcaster:
         """
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self.broadcast(event))
+            asyncio.create_task(self._safe_broadcast(event))
         except RuntimeError:
-            # No running loop - queue for later or log
-            logger.warning(f"No event loop for sync broadcast: {event.type.value}")
+            # No running loop - try to schedule it
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.call_soon_threadsafe(
+                        lambda: asyncio.create_task(self._safe_broadcast(event))
+                    )
+                else:
+                    # Queue for buffered processing if enabled
+                    if self._use_buffering and self._event_buffer:
+                        try:
+                            self._event_buffer.put_nowait(event)
+                        except asyncio.QueueFull:
+                            logger.warning(
+                                f"Event buffer full, dropping: {event.type.value}"
+                            )
+                    else:
+                        logger.warning(
+                            f"No event loop for sync broadcast: {event.type.value}"
+                        )
+            except RuntimeError:
+                logger.warning(f"No event loop for sync broadcast: {event.type.value}")
 
     async def _periodic_cleanup(self):
         """Background task to clean up stale subscribers."""
@@ -501,6 +566,136 @@ class EventBroadcaster:
             except Exception as e:
                 logger.error(f"Error in cleanup task: {e}")
 
+    # -------------------------------------------------------------------------
+    # Event Emitter Pattern (for internal listeners)
+    # -------------------------------------------------------------------------
+
+    async def on(self, event_type: str, listener: Callable) -> None:
+        """
+        Register a listener for a specific event type.
+
+        Args:
+            event_type: Event type string (e.g., "call.ringing")
+            listener: Callback function (can be sync or async)
+        """
+        async with self._listener_lock:
+            if event_type not in self._listeners:
+                self._listeners[event_type] = set()
+            self._listeners[event_type].add(listener)
+            logger.debug(f"Registered listener for {event_type}")
+
+    async def off(self, event_type: str, listener: Callable) -> bool:
+        """
+        Remove a listener for a specific event type.
+
+        Returns True if listener was found and removed.
+        """
+        async with self._listener_lock:
+            if event_type in self._listeners:
+                try:
+                    self._listeners[event_type].discard(listener)
+                    return True
+                except KeyError:
+                    return False
+            return False
+
+    async def emit(self, event_type: str, data: Any) -> None:
+        """
+        Emit an event to all registered listeners (fire-and-forget).
+
+        This is the EventEmitter-style interface for internal use.
+        """
+        # Get a snapshot of listeners under lock
+        async with self._listener_lock:
+            listeners = self._listeners.get(event_type, set()).copy()
+
+        # Fire all listeners as separate tasks (fire-and-forget)
+        for listener in listeners:
+            asyncio.create_task(self._safe_call_listener(listener, data))
+
+    async def _safe_call_listener(self, listener: Callable, data: Any) -> None:
+        """Safely call a listener, handling both sync and async callbacks."""
+        try:
+            if asyncio.iscoroutinefunction(listener):
+                await listener(data)
+            else:
+                # Run sync listener in thread pool to avoid blocking
+                await asyncio.to_thread(listener, data)
+        except Exception as e:
+            logger.error(f"Event listener error: {e}")
+
+    async def _emit_to_listeners(self, event: Event) -> None:
+        """Emit a broadcast Event to registered listeners."""
+        event_type = (
+            event.type.value if isinstance(event.type, EventType) else event.type
+        )
+        await self.emit(event_type, event.data)
+
+    # -------------------------------------------------------------------------
+    # High-Volume Event Buffering
+    # -------------------------------------------------------------------------
+
+    async def enable_buffering(self) -> None:
+        """
+        Enable high-volume event buffering.
+
+        Events will be queued and processed asynchronously for better throughput.
+        """
+        if self._use_buffering:
+            return
+
+        self._event_buffer = asyncio.Queue(maxsize=self.EVENT_BUFFER_SIZE)
+        self._use_buffering = True
+        self._buffer_task = asyncio.create_task(self._process_buffer())
+        logger.info("Event buffering enabled")
+
+    async def disable_buffering(self) -> None:
+        """Disable high-volume event buffering."""
+        self._use_buffering = False
+        if self._buffer_task:
+            self._buffer_task.cancel()
+            try:
+                await self._buffer_task
+            except asyncio.CancelledError:
+                pass
+            self._buffer_task = None
+        self._event_buffer = None
+        logger.info("Event buffering disabled")
+
+    async def _process_buffer(self) -> None:
+        """Background task to process buffered events."""
+        while self._use_buffering and self._event_buffer is not None:
+            try:
+                event = await asyncio.wait_for(self._event_buffer.get(), timeout=1.0)
+                await self.broadcast(event)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error processing buffered event: {e}")
+
+    async def queue_event(self, event: Event) -> bool:
+        """
+        Queue an event for buffered processing.
+
+        Returns True if event was queued, False if buffer is full or disabled.
+        """
+        if not self._use_buffering or not self._event_buffer:
+            # Fall back to immediate broadcast
+            await self.broadcast_fire_and_forget(event)
+            return True
+
+        try:
+            self._event_buffer.put_nowait(event)
+            return True
+        except asyncio.QueueFull:
+            logger.warning(
+                f"Event buffer full, broadcasting immediately: {event.type.value}"
+            )
+            await self.broadcast_fire_and_forget(event)
+            return False
+
     @property
     def subscriber_count(self) -> int:
         """Get current number of active subscribers."""
@@ -511,15 +706,22 @@ class EventBroadcaster:
         """Get broadcaster statistics."""
         return {
             "subscriber_count": len(self._subscribers),
+            "listener_count": sum(
+                len(listeners) for listeners in self._listeners.values()
+            ),
             "total_events_broadcast": self._event_count,
             "uptime_seconds": round(time.time() - self._started_at, 1),
+            "buffering_enabled": self._use_buffering,
+            "buffer_size": self._event_buffer.qsize() if self._event_buffer else 0,
             "subscribers": {
                 sub_id: sub.stats for sub_id, sub in self._subscribers.items()
             },
+            "listener_types": list(self._listeners.keys()),
         }
 
     async def shutdown(self):
-        """Graceful shutdown - close all subscribers and cancel cleanup task."""
+        """Graceful shutdown - close all subscribers and cancel background tasks."""
+        # Cancel cleanup task
         if self._cleanup_task:
             self._cleanup_task.cancel()
             try:
@@ -527,10 +729,26 @@ class EventBroadcaster:
             except asyncio.CancelledError:
                 pass
 
+        # Cancel buffer task
+        if self._buffer_task:
+            self._buffer_task.cancel()
+            try:
+                await self._buffer_task
+            except asyncio.CancelledError:
+                pass
+
+        # Close all subscribers
         async with self._subscriber_lock:
             for subscriber in self._subscribers.values():
                 subscriber.close()
             self._subscribers.clear()
+
+        # Clear all listeners
+        async with self._listener_lock:
+            self._listeners.clear()
+
+        self._use_buffering = False
+        self._event_buffer = None
 
         logger.info("EventBroadcaster shutdown complete")
 
@@ -736,3 +954,142 @@ async def emit_call_ended_async(
         reason=reason,
     )
     return await broadcaster.broadcast(event)
+
+
+async def emit_campaign_stats_async(
+    campaign_id: int,
+    name: str,
+    status: str,
+    total_calls: int,
+    answered: int,
+    converted: int,
+    active_calls: int = 0,
+    calls_per_hour: float = 0.0,
+) -> int:
+    """Emit a campaign.stats event (async, returns delivery count)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.campaign_stats(
+        campaign_id=campaign_id,
+        name=name,
+        status=status,
+        total_calls=total_calls,
+        answered=answered,
+        converted=converted,
+        active_calls=active_calls,
+        calls_per_hour=calls_per_hour,
+    )
+    return await broadcaster.broadcast(event)
+
+
+# Fire-and-forget async versions (non-blocking)
+
+
+async def emit_call_ringing_fire_and_forget(
+    call_sid: str,
+    from_number: str,
+    to_number: str,
+    campaign_id: Optional[int] = None,
+    lead_id: Optional[int] = None,
+    lead_name: Optional[str] = None,
+) -> None:
+    """Emit a call.ringing event (fire-and-forget, non-blocking)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.call_ringing(
+        call_sid=call_sid,
+        from_number=from_number,
+        to_number=to_number,
+        campaign_id=campaign_id,
+        lead_id=lead_id,
+        lead_name=lead_name,
+    )
+    await broadcaster.broadcast_fire_and_forget(event)
+
+
+async def emit_call_answered_fire_and_forget(
+    call_sid: str,
+    from_number: str,
+    to_number: str,
+    answered_by: str = "human",
+    campaign_id: Optional[int] = None,
+    lead_id: Optional[int] = None,
+) -> None:
+    """Emit a call.answered event (fire-and-forget, non-blocking)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.call_answered(
+        call_sid=call_sid,
+        from_number=from_number,
+        to_number=to_number,
+        answered_by=answered_by,
+        campaign_id=campaign_id,
+        lead_id=lead_id,
+    )
+    await broadcaster.broadcast_fire_and_forget(event)
+
+
+async def emit_call_transcript_fire_and_forget(
+    call_sid: str,
+    speaker: str,
+    text: str,
+    is_final: bool = True,
+    confidence: float = 1.0,
+) -> None:
+    """Emit a call.transcript event (fire-and-forget, non-blocking)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.call_transcript(
+        call_sid=call_sid,
+        speaker=speaker,
+        text=text,
+        is_final=is_final,
+        confidence=confidence,
+    )
+    await broadcaster.broadcast_fire_and_forget(event)
+
+
+async def emit_call_ended_fire_and_forget(
+    call_sid: str,
+    disposition: str,
+    duration_seconds: int,
+    from_number: Optional[str] = None,
+    to_number: Optional[str] = None,
+    campaign_id: Optional[int] = None,
+    lead_id: Optional[int] = None,
+    reason: Optional[str] = None,
+) -> None:
+    """Emit a call.ended event (fire-and-forget, non-blocking)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.call_ended(
+        call_sid=call_sid,
+        disposition=disposition,
+        duration_seconds=duration_seconds,
+        from_number=from_number,
+        to_number=to_number,
+        campaign_id=campaign_id,
+        lead_id=lead_id,
+        reason=reason,
+    )
+    await broadcaster.broadcast_fire_and_forget(event)
+
+
+async def emit_campaign_stats_fire_and_forget(
+    campaign_id: int,
+    name: str,
+    status: str,
+    total_calls: int,
+    answered: int,
+    converted: int,
+    active_calls: int = 0,
+    calls_per_hour: float = 0.0,
+) -> None:
+    """Emit a campaign.stats event (fire-and-forget, non-blocking)."""
+    broadcaster = await EventBroadcaster.get_instance()
+    event = Event.campaign_stats(
+        campaign_id=campaign_id,
+        name=name,
+        status=status,
+        total_calls=total_calls,
+        answered=answered,
+        converted=converted,
+        active_calls=active_calls,
+        calls_per_hour=calls_per_hour,
+    )
+    await broadcaster.broadcast_fire_and_forget(event)
