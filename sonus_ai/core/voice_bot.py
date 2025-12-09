@@ -1116,6 +1116,7 @@ class VoiceBot:
         config: BotConfig,
         on_state_change: Optional[Callable[[BotState], None]] = None,
         on_audio_output: Optional[Callable[[bytes], None]] = None,
+        on_clear_buffer: Optional[Callable[[], Any]] = None,
     ):
         self.bot_id = bot_id
         self.config = config
@@ -1124,6 +1125,9 @@ class VoiceBot:
         # Callbacks
         self.on_state_change = on_state_change
         self.on_audio_output = on_audio_output
+        self.on_clear_buffer = (
+            on_clear_buffer  # Clears SignalWire audio buffer on interrupt
+        )
 
         # Initialize TTS provider (Edge TTS or Gemini based on voice selection)
         self.tts = self._create_tts_provider(config)
@@ -1589,11 +1593,12 @@ class VoiceBot:
         if self.is_speaking and word_count >= 2:
             time_since_speaking = time.time() - self.speaking_start_time
             if time_since_speaking >= self.interrupt_grace_period:
-                self.speech_interrupted = True
                 self.metrics.interruptions += 1
                 log.info(
                     f"Interrupt detected ({word_count} words, final={is_final}): '{transcript}'"
                 )
+                # Use async interrupt handler to clear buffers
+                asyncio.create_task(self._handle_interrupt())
 
         # Process final transcripts
         if is_final:
@@ -1656,6 +1661,10 @@ class VoiceBot:
         """
         self._set_state(BotState.PROCESSING)
         self.speech_interrupted = False
+
+        # CRITICAL FIX: Set speaking flag so interrupts are detected
+        self.is_speaking = True
+        self.speaking_start_time = time.time()
 
         start_time = time.time()
         first_sentence_time = None
@@ -1727,6 +1736,31 @@ class VoiceBot:
         except Exception as e:
             log.error(f"Response error: {e}")
             await self._speak("Sorry, I had trouble with that.")
+        finally:
+            # CRITICAL: Reset speaking flag when done
+            self.is_speaking = False
+            if self.state != BotState.ENDED:
+                self._set_state(BotState.LISTENING)
+
+    async def _handle_interrupt(self):
+        """Handle speech interruption - stop audio and clear buffers."""
+        log.info(f"Bot {self.bot_id}: Handling interrupt, clearing buffers")
+        self.is_speaking = False
+        self.speech_interrupted = True
+
+        # Clear SignalWire audio buffer immediately
+        if self.on_clear_buffer:
+            try:
+                if asyncio.iscoroutinefunction(self.on_clear_buffer):
+                    await self.on_clear_buffer()
+                else:
+                    self.on_clear_buffer()
+            except Exception as e:
+                log.error(f"Error clearing buffer: {e}")
+
+        # Transition to listening
+        if self.state != BotState.ENDED:
+            self._set_state(BotState.LISTENING)
 
     async def _speak_sentence(self, sentence: str):
         """Speak a single sentence using TTS (internal helper for streaming).

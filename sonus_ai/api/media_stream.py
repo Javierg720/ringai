@@ -291,6 +291,21 @@ class MediaStreamHandler:
         # Audio listeners for live monitoring (WebSocket connections)
         self._audio_listeners: set[WebSocket] = set()
 
+    async def send_clear_event(self):
+        """Send a clear event to SignalWire to flush audio buffer immediately.
+
+        This is critical for responsive interrupts - without it, SignalWire
+        will continue playing 1-2 seconds of buffered audio after interrupt.
+        """
+        if self.websocket.client_state == WebSocketState.CONNECTED and self.stream_sid:
+            try:
+                await self.websocket.send_text(
+                    json.dumps({"event": "clear", "streamSid": self.stream_sid})
+                )
+                logger.info(f"Sent CLEAR event to flush audio for call {self.call_sid}")
+            except Exception as e:
+                logger.error(f"Failed to send clear event: {e}")
+
     def add_audio_listener(self, ws: WebSocket):
         """Add a WebSocket listener for live audio monitoring."""
         self._audio_listeners.add(ws)
@@ -604,6 +619,10 @@ class MediaStreamHandler:
                 on_audio_output=self._sync_audio_output,
                 agent_settings=agent_settings,
             )
+
+            # Hook up the clear buffer callback for responsive interrupts
+            self.bot.on_clear_buffer = self.send_clear_event
+
             bot_create_time = (time.time() - bot_create_start) * 1000
             logger.info(f"VoiceBot created in {bot_create_time:.0f}ms")
 
