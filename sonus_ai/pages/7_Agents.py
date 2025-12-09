@@ -555,7 +555,14 @@ if st.session_state.selected_agent_id:
             )
 
         with col2:
-            if st.button("Call Phone", type="primary", use_container_width=True):
+            test_first_name = st.text_input(
+                "First Name",
+                placeholder="e.g., John",
+                label_visibility="collapsed",
+            )
+
+        with col3:
+            if st.button("Call", type="primary", use_container_width=True):
                 if (
                     not test_phone
                     or len(test_phone.replace("-", "").replace(" ", "")) < 10
@@ -579,6 +586,11 @@ if st.session_state.selected_agent_id:
                                 else "+" + formatted
                             )
 
+                        # Use first name if provided, otherwise "there"
+                        lead_name = (
+                            test_first_name.strip() if test_first_name else "there"
+                        )
+
                         sw = get_signalwire_manager()
                         result = asyncio.get_event_loop().run_until_complete(
                             sw.originate(
@@ -586,6 +598,7 @@ if st.session_state.selected_agent_id:
                                 variables={
                                     "agent_id": str(agent["id"]),
                                     "agent_name": agent["name"],
+                                    "lead_name": lead_name,
                                     "test_call": "true",
                                 },
                             )
@@ -593,13 +606,6 @@ if st.session_state.selected_agent_id:
                         st.success(f"Calling {formatted}...")
                     except Exception as e:
                         st.error(f"Call failed: {e}")
-
-        with col3:
-            st.link_button(
-                "Web Call",
-                f"{API_BASE_URL}/media/voice-call/{agent['id']}",
-                use_container_width=True,
-            )
 
 # Footer
 st.markdown("---")
