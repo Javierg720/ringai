@@ -40,9 +40,6 @@ class Config(BaseSettings):
     # API Security
     API_SECRET_KEY: str = ""  # Set for production API key authentication
 
-    # Piper TTS Configuration
-    PIPER_MODEL_PATH: str = "/usr/share/piper/models/en_US-lessac-medium.onnx"
-
     # API Server Configuration
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
