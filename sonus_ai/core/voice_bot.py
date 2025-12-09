@@ -21,6 +21,13 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential,
+    retry_if_exception_type,
+)
+
 # Note: MemoryManager removed - training mode functionality deprecated
 # Agents are now edited via the UI, not via voice commands
 
@@ -43,6 +50,10 @@ def _get_deepgram_tts_class():
 # =============================================================================
 # These are initialized ONCE at module load and shared across all VoiceBot instances
 # to eliminate per-call connection overhead (saves ~2-5 seconds per call)
+
+# TTS timeout and retry configuration
+TTS_TIMEOUT = 3.0  # seconds
+TTS_MAX_RETRIES = 3
 
 _global_httpx_client: Optional["httpx.AsyncClient"] = None
 _global_httpx_lock = asyncio.Lock()
@@ -380,15 +391,53 @@ class EdgeTTSProvider:
     def set_pitch(self, pitch):
         self._pitch = max(0.5, min(2.0, pitch))
 
+    async def _make_tts_request_with_retry(self, input_text: str) -> Optional[bytes]:
+        """Make TTS API request with retry logic and timeout.
+
+        Uses tenacity for exponential backoff retries on transient failures.
+        """
+        import httpx
+
+        @retry(
+            stop=stop_after_attempt(TTS_MAX_RETRIES),
+            wait=wait_exponential(multiplier=0.5, min=0.5, max=2),
+            retry=retry_if_exception_type((httpx.HTTPError, asyncio.TimeoutError)),
+            reraise=True,
+        )
+        async def _request():
+            client = await self._get_client()
+            async with asyncio.timeout(TTS_TIMEOUT):
+                response = await client.post(
+                    f"{self.base_url}/v1/audio/speech",
+                    json={
+                        "model": "tts-1",
+                        "input": input_text,
+                        "voice": self.voice,
+                        "response_format": "mp3",
+                        "speed": self._rate,
+                    },
+                    timeout=TTS_TIMEOUT,
+                )
+                if response.status_code != 200:
+                    log.error(f"Edge TTS API error: {response.status_code}")
+                    raise httpx.HTTPStatusError(
+                        f"TTS API returned {response.status_code}",
+                        request=response.request,
+                        response=response,
+                    )
+                return response.content
+
+        return await _request()
+
     async def synthesize(self, text):
         """Synthesize text to PCM audio via local API."""
+        import httpx
+
         try:
             # Check cache first
             cached_audio = self._cache.get(text, self.voice, self._rate, self._pitch)
             if cached_audio is not None:
                 return cached_audio
-
-            client = await self._get_client()
 
             # Use SSML for pitch control if pitch != 1.0
             input_text = text
@@ -402,21 +451,9 @@ class EdgeTTSProvider:
                     f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
                 )
 
-            response = await client.post(
-                f"{self.base_url}/v1/audio/speech",
-                json={
-                    "model": "tts-1",
-                    "input": input_text,
-                    "voice": self.voice,
-                    "response_format": "mp3",
-                    "speed": self._rate,
-                },
-            )
-            if response.status_code != 200:
-                log.error(f"Edge TTS API error: {response.status_code}")
-                return None
-            mp3_data = response.content
+            mp3_data = await self._make_tts_request_with_retry(input_text)
             if not mp3_data:
+                log.warning("Edge TTS produced no audio")
                 return None
 
             # Run MP3 decode in executor to prevent event loop blocking
@@ -430,6 +467,12 @@ class EdgeTTSProvider:
                 self._cache.put(text, self.voice, self._rate, self._pitch, pcm_audio)
 
             return pcm_audio
+        except asyncio.TimeoutError:
+            log.error(f"Edge TTS timed out after {TTS_TIMEOUT}s (retries exhausted)")
+            return None
+        except httpx.HTTPError as e:
+            log.error(f"Edge TTS HTTP error after {TTS_MAX_RETRIES} retries: {e}")
+            return None
         except Exception as e:
             log.error(f"Edge TTS error: {e}")
             return None

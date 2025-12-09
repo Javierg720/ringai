@@ -11,9 +11,20 @@ import logging
 import httpx
 from typing import Optional, AsyncGenerator
 
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential,
+    retry_if_exception_type,
+)
+
 from .base import TTSProvider
 
 log = logging.getLogger(__name__)
+
+# Timeout and retry configuration
+TTS_TIMEOUT = 3.0  # seconds
+TTS_MAX_RETRIES = 3
 
 # Voice mapping for OpenAI Edge TTS
 EDGE_VOICES = {
@@ -63,12 +74,16 @@ class EdgeTTSProvider(TTSProvider):
         self._pitch = max(0.5, min(2.0, pitch))
         log.info(f"Edge TTS pitch set to: {self._pitch}")
 
-    async def synthesize(self, text: str) -> Optional[bytes]:
-        """
-        Synthesize text to PCM audio using OpenAI-compatible API.
-        """
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+    @retry(
+        stop=stop_after_attempt(TTS_MAX_RETRIES),
+        wait=wait_exponential(multiplier=0.5, min=0.5, max=2),
+        retry=retry_if_exception_type((httpx.HTTPError, asyncio.TimeoutError)),
+        reraise=True,
+    )
+    async def _make_tts_request(self, text: str) -> bytes:
+        """Make TTS API request with retry logic."""
+        async with asyncio.timeout(TTS_TIMEOUT):
+            async with httpx.AsyncClient(timeout=TTS_TIMEOUT) as client:
                 response = await client.post(
                     f"{self.base_url}/v1/audio/speech",
                     json={
@@ -84,18 +99,37 @@ class EdgeTTSProvider(TTSProvider):
                     log.error(
                         f"Edge TTS API error: {response.status_code} - {response.text}"
                     )
-                    return None
+                    raise httpx.HTTPStatusError(
+                        f"TTS API returned {response.status_code}",
+                        request=response.request,
+                        response=response,
+                    )
 
-                mp3_data = response.content
+                return response.content
 
-                if not mp3_data:
-                    log.warning("Edge TTS produced no audio")
-                    return None
+    async def synthesize(self, text: str) -> Optional[bytes]:
+        """
+        Synthesize text to PCM audio using OpenAI-compatible API.
+        """
+        try:
+            mp3_data = await self._make_tts_request(text)
 
-                # Convert MP3 to PCM 8kHz for telephony
-                pcm_data = await self._convert_mp3_to_pcm(mp3_data)
-                return pcm_data
+            if not mp3_data:
+                log.warning("Edge TTS produced no audio")
+                return None
 
+            # Convert MP3 to PCM 8kHz for telephony
+            pcm_data = await self._convert_mp3_to_pcm(mp3_data)
+            return pcm_data
+
+        except asyncio.TimeoutError:
+            log.error(
+                f"Edge TTS synthesis timed out after {TTS_TIMEOUT}s (retries exhausted)"
+            )
+            return None
+        except httpx.HTTPError as e:
+            log.error(f"Edge TTS HTTP error after {TTS_MAX_RETRIES} retries: {e}")
+            return None
         except Exception as e:
             log.error(f"Edge TTS synthesis error: {e}")
             return None
@@ -106,39 +140,29 @@ class EdgeTTSProvider(TTSProvider):
         Pitch adjustment is applied post-synthesis if pitch != 1.0.
         """
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    f"{self.base_url}/v1/audio/speech",
-                    json={
-                        "model": "tts-1",
-                        "input": text,
-                        "voice": self.voice,
-                        "response_format": "mp3",
-                        "speed": self._rate,
-                    },
-                )
+            mp3_data = await self._make_tts_request(text)
 
-                if response.status_code != 200:
-                    log.error(
-                        f"Edge TTS API error: {response.status_code} - {response.text}"
-                    )
-                    return None
+            if not mp3_data:
+                log.warning("Edge TTS produced no audio")
+                return None
 
-                mp3_data = response.content
+            # Apply pitch adjustment if pitch != 1.0
+            if self._pitch != 1.0:
+                mp3_data = await self._adjust_pitch_mp3(mp3_data, self._pitch)
 
-                if not mp3_data:
-                    log.warning("Edge TTS produced no audio")
-                    return None
+            log.info(
+                f"Edge TTS synthesized MP3: {len(mp3_data)} bytes (rate={self._rate}, pitch={self._pitch})"
+            )
+            return mp3_data
 
-                # Apply pitch adjustment if pitch != 1.0
-                if self._pitch != 1.0:
-                    mp3_data = await self._adjust_pitch_mp3(mp3_data, self._pitch)
-
-                log.info(
-                    f"Edge TTS synthesized MP3: {len(mp3_data)} bytes (rate={self._rate}, pitch={self._pitch})"
-                )
-                return mp3_data
-
+        except asyncio.TimeoutError:
+            log.error(
+                f"Edge TTS MP3 synthesis timed out after {TTS_TIMEOUT}s (retries exhausted)"
+            )
+            return None
+        except httpx.HTTPError as e:
+            log.error(f"Edge TTS MP3 HTTP error after {TTS_MAX_RETRIES} retries: {e}")
+            return None
         except Exception as e:
             log.error(f"Edge TTS MP3 synthesis error: {e}")
             return None

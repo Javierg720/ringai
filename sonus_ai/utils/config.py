@@ -5,6 +5,7 @@ This module handles environment configuration with validation using Pydantic.
 It provides a singleton pattern for accessing configuration values.
 """
 
+import asyncio
 from functools import lru_cache
 from typing import Optional
 
@@ -83,6 +84,10 @@ class Config(BaseSettings):
         """
         Create and return a configured SignalWire client.
 
+        Note: Client creation itself is not blocking, but all operations
+        on the client should be wrapped with asyncio.to_thread() when
+        called from async contexts.
+
         Returns:
             SignalWire client instance configured with project credentials.
         """
@@ -93,6 +98,18 @@ class Config(BaseSettings):
             self.SIGNALWIRE_TOKEN,
             signalwire_space_url=self.SIGNALWIRE_SPACE_URL,
         )
+
+    async def get_signalwire_client_async(self):
+        """
+        Create and return a configured SignalWire client asynchronously.
+
+        This wraps client creation in asyncio.to_thread() to prevent
+        blocking the event loop during any potential network operations.
+
+        Returns:
+            SignalWire client instance configured with project credentials.
+        """
+        return await asyncio.to_thread(self.get_signalwire_client)
 
 
 @lru_cache()

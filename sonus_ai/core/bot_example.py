@@ -72,7 +72,6 @@ async def example_basic_usage():
         bot_id="bot-001",
         groq_api_key="your-groq-api-key-here",
         deepgram_api_key="your-deepgram-api-key-here",
-        piper_model_path="/usr/share/piper/models/en_US-lessac-medium.onnx",
     )
 
     # Set up SIP integration

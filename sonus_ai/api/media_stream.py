@@ -328,15 +328,23 @@ class MediaStreamHandler:
 
         # Broadcast to all listeners, remove dead connections
         dead_listeners = set()
+        sent_count = 0
         for listener in self._audio_listeners:
             try:
                 if listener.client_state == WebSocketState.CONNECTED:
                     await listener.send_text(message)
+                    sent_count += 1
                 else:
                     dead_listeners.add(listener)
             except Exception as e:
-                logger.debug(f"Error sending to listener: {e}")
+                logger.warning(f"Error sending audio to listener: {e}")
                 dead_listeners.add(listener)
+
+        # Log occasionally (every ~100 packets to avoid spam)
+        if sent_count > 0 and len(audio_bytes) > 0:
+            logger.debug(
+                f"Broadcast {len(audio_bytes)} bytes ({source}) to {sent_count} listener(s)"
+            )
 
         # Clean up dead listeners
         for listener in dead_listeners:
@@ -553,9 +561,7 @@ class MediaStreamHandler:
         try:
             config = get_config()
 
-            # Get Edge TTS voice from agent settings (new) or fall back to Piper path
-            piper_model_path = config.PIPER_MODEL_PATH
-
+            # Get Edge TTS voice from agent settings
             if agent_settings.get("voice_model"):
                 voice_model = agent_settings["voice_model"]
 
@@ -564,22 +570,11 @@ class MediaStreamHandler:
                     edge_voice = voice_model
                     logger.info(f"Using Edge TTS voice: {edge_voice}")
                 else:
-                    # Legacy Piper voice - build path using dynamic models directory
-                    from pathlib import Path
-
-                    models_dir = os.environ.get(
-                        "MODELS_DIR", str(Path(__file__).parent.parent / "models")
+                    # Non-Edge voice specified, use default Edge TTS
+                    logger.warning(
+                        f"Voice model {voice_model} is not an Edge TTS voice, using default"
                     )
-                    custom_model_path = os.path.join(models_dir, f"{voice_model}.onnx")
-
-                    if os.path.exists(custom_model_path):
-                        piper_model_path = custom_model_path
-                        logger.info(f"Using Piper voice model: {voice_model}")
-                    else:
-                        logger.warning(
-                            f"Piper model not found: {custom_model_path}, using Edge TTS default"
-                        )
-                        edge_voice = "en-US-AvaNeural"  # Default to Edge TTS
+                    edge_voice = "en-US-AvaNeural"
 
             # Add edge_voice to agent_settings for bot to use
             if edge_voice:
@@ -686,6 +681,9 @@ class MediaStreamHandler:
 
             # Broadcast to listeners (caller audio)
             if self._audio_listeners:
+                logger.info(
+                    f"Broadcasting caller audio to {len(self._audio_listeners)} listener(s) for call {self.call_sid}"
+                )
                 asyncio.create_task(
                     self.broadcast_audio_to_listeners(audio_bytes, "caller")
                 )
@@ -866,7 +864,7 @@ class MediaStreamHandler:
                 self.bot = None
 
     async def _save_call_history(self):
-        """Save call history to database."""
+        """Save call history to database and update lead/campaign stats."""
         try:
             if not self.bot:
                 logger.warning(f"No bot to save call history for {self.call_sid}")
@@ -895,13 +893,37 @@ class MediaStreamHandler:
 
             # Save to database
             from utils.storage import get_db
+            from datetime import datetime
 
             db = get_db()
 
+            # Parse lead_id and campaign_id safely (could be string "None", empty, or valid int)
+            lead_id_int = None
+            campaign_id_int = None
+            agent_id_int = None
+
+            if self.lead_id and self.lead_id not in ("None", "null", ""):
+                try:
+                    lead_id_int = int(self.lead_id)
+                except (ValueError, TypeError):
+                    logger.warning(f"Invalid lead_id: {self.lead_id}")
+
+            if self.campaign_id and self.campaign_id not in ("None", "null", ""):
+                try:
+                    campaign_id_int = int(self.campaign_id)
+                except (ValueError, TypeError):
+                    logger.warning(f"Invalid campaign_id: {self.campaign_id}")
+
+            if self.agent_id and self.agent_id not in ("None", "null", ""):
+                try:
+                    agent_id_int = int(self.agent_id)
+                except (ValueError, TypeError):
+                    logger.warning(f"Invalid agent_id: {self.agent_id}")
+
             record_id = db.create_call_record(
-                lead_id=int(self.lead_id) if self.lead_id else None,
-                campaign_id=int(self.campaign_id) if self.campaign_id else None,
-                bot_id=int(self.agent_id) if self.agent_id else None,
+                lead_id=lead_id_int,
+                campaign_id=campaign_id_int,
+                bot_id=agent_id_int,
                 phone=self.to_number or "",
                 duration=duration,
                 disposition=disposition,
@@ -909,10 +931,65 @@ class MediaStreamHandler:
                 transcript=transcript,
             )
 
+            # Update lead status and attempt count in database
+            if lead_id_int:
+                try:
+                    # Determine new status based on disposition
+                    if disposition in ("answered", "short_call"):
+                        new_status = "called"
+                    elif disposition == "no_conversation":
+                        new_status = "no_answer"
+                    else:
+                        new_status = "attempted"
+
+                    # Get current lead to increment attempts
+                    current_lead = db.get_lead(lead_id_int)
+                    current_attempts = (
+                        current_lead.get("attempts", 0) if current_lead else 0
+                    )
+
+                    db.update_lead(
+                        lead_id_int,
+                        status=new_status,
+                        attempts=current_attempts + 1,
+                        last_called=datetime.now().isoformat(),
+                    )
+                    logger.info(
+                        f"Updated lead {lead_id_int} status to '{new_status}', attempts={current_attempts + 1}"
+                    )
+                except Exception as lead_err:
+                    logger.error(f"Error updating lead {lead_id_int}: {lead_err}")
+
+            # Update campaign statistics in database
+            if campaign_id_int:
+                try:
+                    campaign = db.get_campaign(campaign_id_int)
+                    if campaign:
+                        new_total_calls = campaign.get("total_calls", 0) + 1
+                        new_answered = campaign.get("answered", 0)
+
+                        # Increment answered count if call was actually answered
+                        if disposition in ("answered", "short_call"):
+                            new_answered += 1
+
+                        db.update_campaign(
+                            campaign_id_int,
+                            total_calls=new_total_calls,
+                            answered=new_answered,
+                        )
+                        logger.info(
+                            f"Updated campaign {campaign_id_int}: total_calls={new_total_calls}, answered={new_answered}"
+                        )
+                except Exception as campaign_err:
+                    logger.error(
+                        f"Error updating campaign {campaign_id_int}: {campaign_err}"
+                    )
+
             logger.info(
                 f"Saved call history for {self.call_sid}: "
                 f"record_id={record_id}, duration={duration}s, "
-                f"transcript_len={len(transcript)}, disposition={disposition}"
+                f"transcript_len={len(transcript)}, disposition={disposition}, "
+                f"lead_id={lead_id_int}, campaign_id={campaign_id_int}"
             )
 
         except Exception as e:
@@ -976,6 +1053,10 @@ async def media_stream_endpoint(
         lead_id=lead_id,
         campaign_id=campaign_id,
     )
+
+    # Register handler immediately for audio listeners (fixes race condition)
+    _stream_handlers[call_sid] = handler
+    logger.info(f"Registered stream handler for {call_sid}")
 
     try:
         while True:
@@ -1178,3 +1259,20 @@ async def listen_to_call(websocket: WebSocket, call_sid: str):
 def get_stream_handler(call_sid: str) -> Optional["MediaStreamHandler"]:
     """Get the MediaStreamHandler for a call (for external access)."""
     return _stream_handlers.get(call_sid)
+
+
+@router.get("/handlers")
+async def list_stream_handlers():
+    """Debug endpoint to list all active stream handlers."""
+    handlers = []
+    for call_sid, handler in _stream_handlers.items():
+        handlers.append(
+            {
+                "call_sid": call_sid,
+                "is_active": handler.is_active,
+                "listeners": len(handler._audio_listeners),
+                "lead_name": handler.lead_name,
+                "to_number": handler.to_number,
+            }
+        )
+    return {"count": len(handlers), "handlers": handlers}

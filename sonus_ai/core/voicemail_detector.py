@@ -4,18 +4,14 @@ Voicemail Detector for Sonus AI
 Provides Answering Machine Detection (AMD) using audio analysis:
 - Real-time detection of human vs machine
 - Beep detection for voicemail systems
-- Custom voicemail drop via Piper TTS
 - Fast detection targeting <2 seconds
 
 Author: Sonus AI Team
 """
 
 import numpy as np
-import subprocess
-import tempfile
-import os
 from typing import Literal, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from collections import deque
 import time
 
@@ -23,6 +19,7 @@ import time
 @dataclass
 class AudioMetrics:
     """Metrics for audio analysis"""
+
     total_duration: float = 0.0
     speech_duration: float = 0.0
     silence_duration: float = 0.0
@@ -35,6 +32,7 @@ class AudioMetrics:
 @dataclass
 class DetectionConfig:
     """Configuration for voicemail detection"""
+
     # Timing thresholds
     long_greeting_threshold: float = 4.0  # seconds
     min_pause_duration: float = 0.3  # seconds
@@ -52,10 +50,6 @@ class DetectionConfig:
     analysis_window: float = 0.1  # seconds per chunk analysis
     max_analysis_time: float = 5.0  # max time before giving up
     confidence_threshold: float = 0.7  # confidence for detection
-
-    # Piper TTS settings
-    piper_path: str = "/usr/local/bin/piper"
-    default_voice: str = "en_US-lessac-medium"
 
 
 class VoicemailDetector:
@@ -90,7 +84,9 @@ class VoicemailDetector:
         self.is_speech = False
         self.beep_candidates = []
 
-    def analyze_audio(self, audio_chunk: bytes) -> Literal["human", "machine", "unknown"]:
+    def analyze_audio(
+        self, audio_chunk: bytes
+    ) -> Literal["human", "machine", "unknown"]:
         """
         Analyze audio chunk to determine if speaker is human or machine
 
@@ -127,8 +123,7 @@ class VoicemailDetector:
                 # End of speech segment
                 self.metrics.pause_count += 1
                 self.metrics.longest_speech_segment = max(
-                    self.metrics.longest_speech_segment,
-                    self.current_segment_duration
+                    self.metrics.longest_speech_segment, self.current_segment_duration
                 )
                 self.current_segment_duration = 0.0
                 self.is_speech = False
@@ -187,12 +182,14 @@ class VoicemailDetector:
 
         # Check if the tone is sustained (narrow frequency distribution)
         # A beep should have most energy concentrated in a narrow band
-        total_energy = np.sum(magnitudes ** 2)
+        total_energy = np.sum(magnitudes**2)
         if total_energy == 0:
             return False
 
         # Energy concentration in beep range
-        beep_mask = (freqs >= self.config.beep_freq_min) & (freqs <= self.config.beep_freq_max)
+        beep_mask = (freqs >= self.config.beep_freq_min) & (
+            freqs <= self.config.beep_freq_max
+        )
         beep_energy = np.sum(magnitudes[beep_mask] ** 2)
         energy_ratio = beep_energy / total_energy
 
@@ -200,70 +197,19 @@ class VoicemailDetector:
         is_beep = energy_ratio > 0.6 and dominant_magnitude > 0.1
 
         if is_beep:
-            self.beep_candidates.append({
-                'freq': dominant_freq,
-                'duration': duration,
-                'energy': dominant_magnitude
-            })
+            self.beep_candidates.append(
+                {
+                    "freq": dominant_freq,
+                    "duration": duration,
+                    "energy": dominant_magnitude,
+                }
+            )
 
             # Confirm beep if we have sustained tone
             if len(self.beep_candidates) >= 2:
                 return True
 
         return False
-
-    def get_vm_drop_audio(self, message: str, voice_model: Optional[str] = None) -> bytes:
-        """
-        Generate voicemail drop audio using Piper TTS
-
-        Args:
-            message: Text message to convert to speech
-            voice_model: Optional Piper voice model (default: config.default_voice)
-
-        Returns:
-            Audio bytes in WAV format
-        """
-        voice = voice_model or self.config.default_voice
-
-        # Create temporary files for input text and output audio
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as txt_file:
-            txt_file.write(message)
-            txt_path = txt_file.name
-
-        try:
-            # Output file
-            wav_path = tempfile.mktemp(suffix='.wav')
-
-            # Run Piper TTS
-            cmd = [
-                self.config.piper_path,
-                '--model', voice,
-                '--output_file', wav_path
-            ]
-
-            with open(txt_path, 'r') as input_file:
-                result = subprocess.run(
-                    cmd,
-                    stdin=input_file,
-                    capture_output=True,
-                    timeout=10
-                )
-
-            if result.returncode != 0:
-                raise RuntimeError(f"Piper TTS failed: {result.stderr.decode()}")
-
-            # Read generated audio
-            with open(wav_path, 'rb') as wav_file:
-                audio_data = wav_file.read()
-
-            return audio_data
-
-        finally:
-            # Cleanup temp files
-            if os.path.exists(txt_path):
-                os.unlink(txt_path)
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
 
     def is_voicemail(self, audio_history: list[bytes]) -> bool:
         """
@@ -299,7 +245,7 @@ class VoicemailDetector:
         """Calculate RMS energy of audio"""
         if len(audio_data) == 0:
             return 0.0
-        return np.sqrt(np.mean(audio_data ** 2))
+        return np.sqrt(np.mean(audio_data**2))
 
     def _apply_detection_heuristics(self) -> Literal["human", "machine", "unknown"]:
         """
@@ -369,19 +315,21 @@ class VoicemailDetector:
             Dictionary of current metrics
         """
         return {
-            'total_duration': self.metrics.total_duration,
-            'speech_duration': self.metrics.speech_duration,
-            'silence_duration': self.metrics.silence_duration,
-            'pause_count': self.metrics.pause_count,
-            'longest_speech_segment': self.metrics.longest_speech_segment,
-            'beep_detected': self.metrics.beep_detected,
-            'current_segment_duration': self.current_segment_duration,
-            'buffer_size': len(self.audio_buffer)
+            "total_duration": self.metrics.total_duration,
+            "speech_duration": self.metrics.speech_duration,
+            "silence_duration": self.metrics.silence_duration,
+            "pause_count": self.metrics.pause_count,
+            "longest_speech_segment": self.metrics.longest_speech_segment,
+            "beep_detected": self.metrics.beep_detected,
+            "current_segment_duration": self.current_segment_duration,
+            "buffer_size": len(self.audio_buffer),
         }
 
 
 # Convenience function for quick detection
-def quick_detect(audio_chunks: list[bytes], config: Optional[DetectionConfig] = None) -> str:
+def quick_detect(
+    audio_chunks: list[bytes], config: Optional[DetectionConfig] = None
+) -> str:
     """
     Quick voicemail detection from audio chunks
 

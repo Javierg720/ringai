@@ -1,6 +1,6 @@
 """
 Sonus AI - Bot Core
-Single-call async bot with Groq LLM, Deepgram STT, and Piper TTS
+Single-call async bot with Groq LLM, Deepgram STT, and Edge TTS
 Target: <500ms round-trip latency
 """
 
@@ -33,12 +33,6 @@ from deepgram import (
 
 # TTS - Edge TTS
 import edge_tts
-
-# Legacy Piper support (deprecated)
-try:
-    from piper.voice import PiperVoice
-except ImportError:
-    PiperVoice = None
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +86,7 @@ class Bot:
     Features:
     - Groq LLM (llama-3.3-70b-versatile) for natural conversation
     - Deepgram Nova-2 streaming STT
-    - Piper TTS with CUDA acceleration (140-180ms target)
+    - Edge TTS for high-quality speech synthesis
     - State machine with interrupt handling
     - Auto-disposition via LLM at call end
     - <500ms total round-trip latency target
@@ -103,7 +97,6 @@ class Bot:
         bot_id: str,
         groq_api_key: str,
         deepgram_api_key: str,
-        piper_model_path: str = "/usr/share/piper/models/en_US-lessac-medium.onnx",
         system_prompt: str = None,
         on_state_change: Optional[Callable[[BotState], None]] = None,
         on_audio_output: Optional[Callable[[bytes], None]] = None,
@@ -116,7 +109,6 @@ class Bot:
             bot_id: Unique identifier for this bot
             groq_api_key: Groq API key
             deepgram_api_key: Deepgram API key
-            piper_model_path: Path to Piper ONNX model
             system_prompt: Custom system prompt for LLM
             on_state_change: Callback when bot state changes
             on_audio_output: Callback to send audio to SIP (bytes, 8kHz PCM)
@@ -138,17 +130,10 @@ class Bot:
             config=DeepgramClientOptions(options={"keepalive": "true"}),
         )
 
-        # TTS setup - Edge TTS (primary) or Piper (fallback)
-        self.use_edge_tts = True  # Use Edge TTS by default
+        # TTS setup - Edge TTS
         self.edge_voice = "en-US-AvaNeural"  # Default Edge voice
         self.edge_rate = "+0%"
         self.edge_pitch = "+0Hz"
-
-        # Legacy Piper setup (fallback)
-        self.piper_model_path = Path(piper_model_path)
-        self.piper_voice: Optional[PiperVoice] = None
-        if not self.use_edge_tts:
-            self._init_piper()
 
         # Conversation state
         self.system_prompt = system_prompt or self._default_system_prompt()
@@ -204,33 +189,6 @@ class Bot:
 You should be friendly, concise, and natural in your responses. Keep your responses
 brief (1-3 sentences) as this is a phone call. Listen carefully and ask clarifying
 questions when needed. Your goal is to help the caller efficiently."""
-
-    def _init_piper(self):
-        """Initialize Piper TTS voice with CUDA acceleration if available"""
-        try:
-            if PiperVoice is None:
-                log.warning("Piper not available, TTS will be disabled")
-                return
-
-            if not self.piper_model_path.exists():
-                log.error(f"Piper model not found: {self.piper_model_path}")
-                return
-
-            # Try CUDA first (GTX 1650+), fallback to CPU
-            try:
-                self.piper_voice = PiperVoice.load(
-                    str(self.piper_model_path),
-                    use_cuda=True,  # ~140ms TTS with CUDA vs ~280ms CPU
-                )
-                log.info(f"Piper TTS loaded (CUDA): {self.piper_model_path}")
-            except Exception as cuda_err:
-                log.warning(f"CUDA not available ({cuda_err}), falling back to CPU")
-                self.piper_voice = PiperVoice.load(
-                    str(self.piper_model_path), use_cuda=False
-                )
-                log.info(f"Piper TTS loaded (CPU): {self.piper_model_path}")
-        except Exception as e:
-            log.error(f"Failed to initialize Piper: {e}")
 
     def _set_state(self, new_state: BotState):
         """Update bot state and trigger callback"""
@@ -657,28 +615,13 @@ questions when needed. Your goal is to help the caller efficiently."""
 
     async def _synthesize_speech(self, text: str) -> Optional[bytes]:
         """
-        Synthesize speech using Edge TTS (primary) or Piper (fallback)
+        Synthesize speech using Edge TTS
         Target: 200-400ms
 
         Returns:
             Raw PCM audio bytes (8kHz, 16-bit, mono)
         """
-        if self.use_edge_tts:
-            return await self._edge_synthesize(text)
-        else:
-            # Fallback to Piper
-            if not self.piper_voice:
-                log.warning("Piper not initialized, skipping TTS")
-                return None
-            try:
-                loop = asyncio.get_event_loop()
-                audio_bytes = await loop.run_in_executor(
-                    None, self._piper_synthesize, text
-                )
-                return audio_bytes
-            except Exception as e:
-                log.error(f"Piper synthesis error: {e}")
-                return None
+        return await self._edge_synthesize(text)
 
     async def _edge_synthesize(self, text: str) -> Optional[bytes]:
         """
@@ -730,44 +673,6 @@ questions when needed. Your goal is to help the caller efficiently."""
         except Exception as e:
             log.error(f"MP3 to PCM conversion error: {e}")
             return None
-
-    def _piper_synthesize(self, text: str) -> bytes:
-        """
-        Synchronous Piper synthesis (run in executor)
-        Synthesizes at Piper's native rate (22050 Hz) and resamples to 8kHz
-        Uses scipy resample_poly for high-quality anti-aliased resampling
-        """
-        # Piper uses 22050 Hz sample rate natively
-        piper_sample_rate = 22050
-        target_sample_rate = 8000
-
-        # Collect raw PCM from synthesize generator (use default config for natural sound)
-        pcm_chunks = []
-        for audio_chunk in self.piper_voice.synthesize(text):
-            # audio_int16_bytes is a property that returns 16-bit PCM
-            pcm_chunks.append(audio_chunk.audio_int16_bytes)
-
-        if not pcm_chunks:
-            log.warning("Piper produced no audio")
-            return b""
-
-        pcm_22050 = b"".join(pcm_chunks)
-
-        # Convert bytes to numpy array for high-quality resampling
-        audio_np = np.frombuffer(pcm_22050, dtype=np.int16).astype(np.float32)
-
-        # Use scipy resample_poly for anti-aliased downsampling
-        # 22050 -> 8000: GCD(22050, 8000) = 50, so up=160, down=441
-        # resample_poly handles anti-aliasing filter internally
-        resampled = resample_poly(audio_np, 160, 441)
-
-        # Clip to prevent any overflow
-        resampled = np.clip(resampled, -32767, 32767)
-
-        # Convert back to int16 bytes
-        pcm_8000 = resampled.astype(np.int16).tobytes()
-
-        return pcm_8000
 
     def _normalize_volume(self, pcm_data: bytes, target_db: float = -3.0) -> bytes:
         """
@@ -1230,7 +1135,6 @@ async def create_bot(
     bot_id: str,
     groq_api_key: str,
     deepgram_api_key: str,
-    piper_model_path: str = "/usr/share/piper/models/en_US-lessac-medium.onnx",
     campaign_config: Dict[str, Any] = None,
     system_prompt: str = None,
     agent_settings: Dict[str, Any] = None,
@@ -1242,7 +1146,6 @@ async def create_bot(
         bot_id: Unique bot identifier
         groq_api_key: Groq API key
         deepgram_api_key: Deepgram API key
-        piper_model_path: Path to Piper model
         campaign_config: Optional campaign configuration
         system_prompt: Optional custom system prompt for the bot
         agent_settings: Optional agent settings (voice_model, speed, pitch, temperature, etc.)
@@ -1278,7 +1181,6 @@ async def create_bot(
         bot_id=bot_id,
         groq_api_key=groq_api_key,
         deepgram_api_key=deepgram_api_key,
-        piper_model_path=piper_model_path,
         system_prompt=system_prompt,
         on_state_change=on_state_change,
         on_audio_output=on_audio_output,
@@ -1287,7 +1189,6 @@ async def create_bot(
 
     # Apply Edge TTS voice if specified
     if edge_voice:
-        bot.use_edge_tts = True
         bot.edge_voice = edge_voice
         log.info(f"Bot {bot_id} using Edge TTS voice: {edge_voice}")
 
