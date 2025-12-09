@@ -532,6 +532,249 @@ async def reboot_server():
     return JSONResponse({"status": "ok", "message": "Server restarting..."})
 
 
+@router.get("/listen-page/{call_sid}", response_class=HTMLResponse)
+async def listen_page(call_sid: str):
+    """
+    Serve the HTML page for listening to a live call.
+    This page runs outside the Streamlit iframe sandbox.
+    """
+    config = get_config()
+    ws_base = config.WEBHOOK_BASE_URL.replace("https://", "wss://").replace(
+        "http://", "ws://"
+    )
+    ws_url = f"{ws_base}/media/listen/{call_sid}"
+
+    html = f'''<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Call - {call_sid[:8]}...</title>
+    <style>
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0e1117;
+            color: white;
+            margin: 0;
+            padding: 20px;
+            min-height: 100vh;
+        }}
+        .container {{
+            max-width: 500px;
+            margin: 0 auto;
+            text-align: center;
+        }}
+        h1 {{
+            color: #00ff88;
+            font-size: 24px;
+            margin-bottom: 10px;
+        }}
+        .call-id {{
+            color: #888;
+            font-size: 12px;
+            margin-bottom: 30px;
+            word-break: break-all;
+        }}
+        .status {{
+            background: #1a1a2e;
+            border-radius: 12px;
+            padding: 20px;
+            margin: 20px 0;
+        }}
+        .status-text {{
+            font-size: 18px;
+            margin-bottom: 15px;
+        }}
+        .level-bar {{
+            height: 8px;
+            background: #333;
+            border-radius: 4px;
+            overflow: hidden;
+            margin: 15px 0;
+        }}
+        .level-fill {{
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #00ff88, #00ccff);
+            transition: width 0.1s;
+        }}
+        button {{
+            padding: 15px 30px;
+            font-size: 18px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin: 10px;
+        }}
+        .start-btn {{
+            background: #00ff88;
+            color: #000;
+        }}
+        .stop-btn {{
+            background: #ff4444;
+            color: white;
+        }}
+        .hidden {{ display: none; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎧 Live Call Audio</h1>
+        <div class="call-id">Call: {call_sid}</div>
+        
+        <div id="start-section">
+            <p style="color: #888; margin-bottom: 20px;">Click to start listening to this call</p>
+            <button class="start-btn" onclick="startListening()">▶ Start Listening</button>
+        </div>
+        
+        <div id="listening-section" class="hidden">
+            <div class="status">
+                <div class="status-text" id="status">● Connecting...</div>
+                <div class="level-bar">
+                    <div class="level-fill" id="level-bar"></div>
+                </div>
+            </div>
+            <button class="stop-btn" onclick="stopListening()">⏹ Stop</button>
+        </div>
+    </div>
+
+    <script>
+        const wsUrl = "{ws_url}";
+        let ws = null;
+        let audioContext = null;
+        let nextPlayTime = 0;
+        
+        // Mulaw decode table
+        const MULAW_DECODE = new Int16Array(256);
+        for (let i = 0; i < 256; i++) {{
+            let m = i ^ 0xFF;
+            let sign = (m & 0x80) ? -1 : 1;
+            let exponent = (m >> 4) & 0x07;
+            let mantissa = m & 0x0F;
+            let sample = ((mantissa << 3) + 0x84) << exponent;
+            MULAW_DECODE[i] = sign * (sample - 0x84);
+        }}
+        
+        function decodeMulaw(base64) {{
+            const bytes = atob(base64);
+            const samples = new Float32Array(bytes.length);
+            for (let i = 0; i < bytes.length; i++) {{
+                samples[i] = MULAW_DECODE[bytes.charCodeAt(i) & 0xFF] / 32768.0;
+            }}
+            return samples;
+        }}
+        
+        function resample(samples8k, targetRate) {{
+            const ratio = targetRate / 8000;
+            const newLength = Math.floor(samples8k.length * ratio);
+            const resampled = new Float32Array(newLength);
+            for (let i = 0; i < newLength; i++) {{
+                const srcIndex = i / ratio;
+                const floor = Math.floor(srcIndex);
+                const ceil = Math.min(floor + 1, samples8k.length - 1);
+                const t = srcIndex - floor;
+                resampled[i] = samples8k[floor] * (1 - t) + samples8k[ceil] * t;
+            }}
+            return resampled;
+        }}
+        
+        async function playAudio(samples8k) {{
+            if (!audioContext || audioContext.state === 'closed') return;
+            
+            if (audioContext.state === 'suspended') {{
+                await audioContext.resume();
+            }}
+            
+            const resampled = resample(samples8k, audioContext.sampleRate);
+            const buffer = audioContext.createBuffer(1, resampled.length, audioContext.sampleRate);
+            buffer.getChannelData(0).set(resampled);
+            
+            const source = audioContext.createBufferSource();
+            source.buffer = buffer;
+            source.connect(audioContext.destination);
+            
+            const currentTime = audioContext.currentTime;
+            if (nextPlayTime < currentTime) {{
+                nextPlayTime = currentTime + 0.02;
+            }}
+            source.start(nextPlayTime);
+            nextPlayTime += buffer.duration;
+            
+            // Update level bar
+            const maxSample = Math.max(...samples8k.map(Math.abs));
+            document.getElementById('level-bar').style.width = (Math.min(maxSample * 300, 100)) + '%';
+        }}
+        
+        function updateStatus(text) {{
+            document.getElementById('status').textContent = text;
+        }}
+        
+        function startListening() {{
+            // Create AudioContext on user gesture
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            console.log('AudioContext created:', audioContext.state, audioContext.sampleRate);
+            
+            // Show listening UI
+            document.getElementById('start-section').classList.add('hidden');
+            document.getElementById('listening-section').classList.remove('hidden');
+            
+            // Connect WebSocket
+            ws = new WebSocket(wsUrl);
+            
+            ws.onopen = () => {{
+                console.log('WebSocket connected');
+                updateStatus('● Connected - waiting for audio...');
+            }};
+            
+            let msgCount = 0;
+            ws.onmessage = async (event) => {{
+                try {{
+                    const msg = JSON.parse(event.data);
+                    if (msg.type === 'audio' && msg.payload) {{
+                        msgCount++;
+                        const samples = decodeMulaw(msg.payload);
+                        if (msgCount <= 3) {{
+                            console.log('Audio msg #' + msgCount + ': ' + samples.length + ' samples, first few:', samples.slice(0, 5));
+                            console.log('AudioContext state:', audioContext.state, 'sampleRate:', audioContext.sampleRate);
+                        }}
+                        await playAudio(samples);
+                        updateStatus('● Listening... (' + msg.source + ') [' + msgCount + ' packets]');
+                    }} else if (msg.type === 'error') {{
+                        console.error('Server error:', msg.message);
+                        updateStatus('● Error: ' + msg.message);
+                    }} else if (msg.type === 'keepalive') {{
+                        // Ignore
+                    }} else {{
+                        console.log('Unknown message type:', msg.type);
+                    }}
+                }} catch(e) {{
+                    console.error('Audio error:', e);
+                }}
+            }};
+            
+            ws.onerror = (e) => {{
+                console.error('WebSocket error:', e);
+                updateStatus('● Connection error');
+            }};
+            
+            ws.onclose = () => {{
+                updateStatus('○ Disconnected');
+            }};
+        }}
+        
+        function stopListening() {{
+            if (ws) ws.close();
+            if (audioContext) audioContext.close();
+            
+            document.getElementById('start-section').classList.remove('hidden');
+            document.getElementById('listening-section').classList.add('hidden');
+        }}
+    </script>
+</body>
+</html>'''
+    return HTMLResponse(content=html)
+
+
 @router.websocket("/browser-test/{agent_id}")
 async def browser_test_endpoint(websocket: WebSocket, agent_id: int):
     """
@@ -911,7 +1154,7 @@ def get_voice_call_html(
     agent_id: int, agent_name: str, ws_url: str, agent_data: Dict[str, Any]
 ) -> str:
     """
-    Generate HTML for voice call mode - ringai.us style with bar visualizer.
+    Generate HTML for voice call mode - Sonus AI style with bar visualizer.
     Uses Web Speech API for speech recognition.
     Features a colorful bar visualizer that responds to audio.
     """

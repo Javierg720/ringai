@@ -1,5 +1,5 @@
 """
-Prometheus Metrics for RingAI.
+Prometheus Metrics for Sonus AI.
 
 Exposes key metrics for monitoring 500+ concurrent call performance:
 - Active calls (gauge)
@@ -52,7 +52,7 @@ WORKER_ID = os.getenv("WORKER_ID", f"worker-{os.getpid()}")
 # Build info
 build_info = Info(
     "Sonus AI_build",
-    "RingAI build information",
+    "Sonus AI build information",
     registry=registry if not MULTIPROCESS_MODE else None,
 )
 

@@ -590,6 +590,7 @@ def get_status_dot(color: str = "green") -> str:
 def apply_ios_styling():
     """Apply styling to Streamlit app."""
     import streamlit as st
+
     st.markdown(get_ios_css(), unsafe_allow_html=True)
 
 
@@ -712,9 +713,9 @@ def show_loading_skeleton(rows: int = 3) -> None:
     </style>
     """
 
-    skeleton_html = skeleton_css + '<div>'
+    skeleton_html = skeleton_css + "<div>"
     for i in range(rows):
-        skeleton_html += f'''
+        skeleton_html += f"""
         <div class="skeleton-row">
             <div class="skeleton-avatar"></div>
             <div style="flex:1">
@@ -723,8 +724,8 @@ def show_loading_skeleton(rows: int = 3) -> None:
                 <div class="skeleton-line short"></div>
             </div>
         </div>
-        '''
-    skeleton_html += '</div>'
+        """
+    skeleton_html += "</div>"
     st.markdown(skeleton_html, unsafe_allow_html=True)
 
 
@@ -735,16 +736,16 @@ def render_sidebar(current_page: str = None):
     import base64
 
     # Logo
-    logo_path = Path(__file__).parent.parent / "assets" / "sonuslogowhite.png"
+    logo_path = Path(__file__).parent.parent / "assets" / "logo3.png"
     if logo_path.exists():
         with open(logo_path, "rb") as f:
             logo_data = base64.b64encode(f.read()).decode()
         st.sidebar.markdown(
-            f'''
+            f"""
             <div style="text-align: center; padding: 1rem 0 1.5rem 0;">
                 <img src="data:image/png;base64,{logo_data}" style="max-width: 140px; height: auto;">
             </div>
-            ''',
+            """,
             unsafe_allow_html=True,
         )
 
@@ -760,14 +761,16 @@ def render_sidebar(current_page: str = None):
         ("Settings", "pages/8_Settings.py"),
     ]
 
-    st.sidebar.markdown("<div style='margin-top: 0.5rem;'></div>", unsafe_allow_html=True)
+    st.sidebar.markdown(
+        "<div style='margin-top: 0.5rem;'></div>", unsafe_allow_html=True
+    )
 
     for name, page in nav_items:
         st.sidebar.page_link(page, label=name)
 
     # Footer
     st.sidebar.markdown(
-        '''
+        """
         <div style="
             position: fixed;
             bottom: 1rem;
@@ -779,6 +782,6 @@ def render_sidebar(current_page: str = None):
         ">
             Sonus AI v1.0
         </div>
-        ''',
+        """,
         unsafe_allow_html=True,
     )
