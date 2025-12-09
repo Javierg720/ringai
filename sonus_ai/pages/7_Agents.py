@@ -273,14 +273,7 @@ if agents:
                 st.session_state.confirm_delete = True
 
     with col4:
-        if st.session_state.selected_agent_id:
-            agent = db.get_agent(st.session_state.selected_agent_id)
-            if agent:
-                st.link_button(
-                    "Web Call",
-                    f"{API_BASE_URL}/media/voice-call/{agent['id']}",
-                    use_container_width=True,
-                )
+        pass  # Web Call removed - use Test Agent section below instead
 
     # Delete confirmation
     if (
