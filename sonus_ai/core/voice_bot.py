@@ -241,8 +241,6 @@ INTERRUPT_CHECK_CHUNK_SIZE = int(
 )
 
 import httpx
-import numpy as np
-from scipy.signal import resample_poly
 
 from utils.logging import get_logger, bind_context, clear_context
 
@@ -315,6 +313,9 @@ class BotConfig:
     interrupt_sensitivity: float = 1.0  # 0.0 = hard to interrupt, 1.0 = easy
     vad_silence_ms: int = 250  # Fast VAD for responsive conversation (was 400)
 
+    # Voicemail message to leave when answering machine detected
+    vm_message: Optional[str] = None
+
 
 # =============================================================================
 # TTS PROVIDER - Edge TTS
@@ -384,8 +385,10 @@ class EdgeTTSProvider:
 
     def __init__(self, voice="en-US-AvaNeural", rate=1.0, pitch=1.0):
         self.voice = voice
-        self._rate = 1.05  # Slightly faster, more natural sounding
-        self._pitch = pitch
+        self._rate = max(0.5, min(2.0, rate))  # Use passed rate, clamped to valid range
+        self._pitch = max(
+            0.5, min(2.0, pitch)
+        )  # Use passed pitch, clamped to valid range
         self.base_url = "http://localhost:5050"
         # Use global shared cache instead of per-instance cache
         global _tts_cache_global
@@ -469,22 +472,14 @@ class EdgeTTSProvider:
             if cached_audio is not None:
                 return cached_audio
 
-            # Use SSML for pitch control if pitch != 1.0
-            input_text = text
-            if self._pitch != 1.0:
-                # Convert pitch to percentage: 1.0 = 0%, 0.5 = -50%, 1.5 = +50%
-                pitch_percent = int((self._pitch - 1.0) * 100)
-                pitch_str = (
-                    f"+{pitch_percent}%" if pitch_percent >= 0 else f"{pitch_percent}%"
-                )
-                input_text = (
-                    f"<speak><prosody pitch='{pitch_str}'>{text}</prosody></speak>"
-                )
-
-            mp3_data = await self._make_tts_request_with_retry(input_text)
+            mp3_data = await self._make_tts_request_with_retry(text)
             if not mp3_data:
                 log.warning("Edge TTS produced no audio")
                 return None
+
+            # Apply pitch adjustment post-synthesis if pitch != 1.0
+            if self._pitch != 1.0:
+                mp3_data = await self._adjust_pitch_mp3(mp3_data, self._pitch)
 
             # Run MP3 decode in executor to prevent event loop blocking
             loop = asyncio.get_event_loop()
@@ -507,6 +502,29 @@ class EdgeTTSProvider:
             log.error(f"Edge TTS error: {e}")
             return None
 
+    async def _adjust_pitch_mp3(self, mp3_data: bytes, pitch: float) -> bytes:
+        """Adjust audio pitch using pydub post-synthesis."""
+        import io
+
+        try:
+            from pydub import AudioSegment
+
+            audio = AudioSegment.from_mp3(io.BytesIO(mp3_data))
+            # Change pitch by adjusting frame rate
+            new_frame_rate = int(audio.frame_rate * pitch)
+            pitched = audio._spawn(
+                audio.raw_data, overrides={"frame_rate": new_frame_rate}
+            )
+            # Set back to original frame rate - this changes the pitch
+            pitched = pitched.set_frame_rate(audio.frame_rate)
+
+            output = io.BytesIO()
+            pitched.export(output, format="mp3")
+            return output.getvalue()
+        except Exception as e:
+            log.warning(f"Pitch adjustment failed, returning original audio: {e}")
+            return mp3_data
+
     def get_cache_stats(self) -> Dict[str, Any]:
         """Return TTS cache statistics."""
         return self._cache.stats()
@@ -514,43 +532,24 @@ class EdgeTTSProvider:
     def _mp3_to_pcm_sync(self, mp3_data: bytes) -> Optional[bytes]:
         """
         Convert MP3 to PCM 8kHz 16-bit mono for telephony.
-        Uses miniaudio for in-process decoding (no subprocess spawning).
+        Uses pydub (ffmpeg) for high-quality conversion without artifacts.
         """
         try:
-            import miniaudio
+            import io
+            from pydub import AudioSegment
 
-            # Decode MP3 to raw PCM samples (returns DecodedSoundFile)
-            decoded = miniaudio.decode(
-                mp3_data, output_format=miniaudio.SampleFormat.SIGNED16
-            )
+            # Load MP3 data
+            audio = AudioSegment.from_mp3(io.BytesIO(mp3_data))
 
-            # Get raw samples as bytes
-            pcm_data = bytes(decoded.samples)
+            # Convert to mono, 8kHz, 16-bit in one step
+            # pydub/ffmpeg handles resampling with proper anti-aliasing
+            audio = audio.set_channels(1).set_frame_rate(8000).set_sample_width(2)
 
-            # Resample to 8kHz mono if needed
-            if decoded.sample_rate != 8000 or decoded.nchannels != 1:
-                pcm_data = self._resample_audio(
-                    pcm_data, decoded.sample_rate, decoded.nchannels, target_rate=8000
-                )
-
-            return pcm_data
+            # Get raw PCM bytes
+            return audio.raw_data
         except Exception as e:
             log.error(f"MP3 conversion error: {e}")
             return None
-
-    def _resample_audio(
-        self, pcm_data: bytes, src_rate: int, channels: int, target_rate: int = 8000
-    ) -> bytes:
-        """Resample PCM audio to target rate and convert to mono."""
-        # Convert stereo to mono if needed
-        if channels == 2:
-            pcm_data = audioop.tomono(pcm_data, 2, 0.5, 0.5)
-
-        # Resample to target rate
-        if src_rate != target_rate:
-            pcm_data, _ = audioop.ratecv(pcm_data, 2, 1, src_rate, target_rate, None)
-
-        return pcm_data
 
 
 # =============================================================================
@@ -1003,7 +1002,7 @@ class GeminiLLMProvider:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.0-flash",
+        model: str = "gemini-2.0-flash-lite",
         temperature: float = 0.5,
         max_tokens: int = 150,
     ):
@@ -1160,6 +1159,10 @@ class VoiceBot:
         # Protects against interrupt happening exactly when _respond finishes
         self.state_lock = asyncio.Lock()
 
+        # GEMINI FIX: Lock for conversation history to prevent race conditions
+        # Protects against concurrent appends corrupting history
+        self.history_lock = asyncio.Lock()
+
         # Interrupt sensitivity -> grace period
         # 0.0 = 3.0s grace, 1.0 = 0.5s grace
         self.interrupt_grace_period = (
@@ -1183,6 +1186,11 @@ class VoiceBot:
         # Hangup control - LLM can request to end the call
         self.should_hangup: bool = False
         self.on_hangup: Optional[Callable[[], None]] = None
+
+        # No-speech timeout - hang up if no human speech detected for too long
+        self.last_speech_time: float = time.time()  # Track last human speech
+        self.no_speech_timeout_seconds: int = 60  # Hang up after 60s of no speech
+        self._no_speech_timeout_task: Optional[asyncio.Task] = None
 
         log.info("voice_bot_initialized", bot_id=bot_id, voice=config.voice)
 
@@ -1335,18 +1343,74 @@ class VoiceBot:
         text_lower = text.lower()
         return any(keyword in text_lower for keyword in purpose_keywords)
 
+    def _is_voicemail_greeting(self, transcript: str) -> bool:
+        """Detect if the transcript sounds like a voicemail/answering machine greeting."""
+        voicemail_phrases = [
+            # Standard voicemail phrases
+            "leave a message",
+            "leave your message",
+            "leave me a message",
+            "leave us a message",
+            "record your message",
+            "after the tone",
+            "after the beep",
+            "at the tone",
+            "at the beep",
+            "please leave",
+            "not available",
+            "not here right now",
+            "can't come to the phone",
+            "cannot come to the phone",
+            "can't take your call",
+            "cannot take your call",
+            "unable to take your call",
+            "away from the phone",
+            "stepped away",
+            "out of the office",
+            "currently unavailable",
+            "voicemail",
+            "voice mail",
+            "mailbox",
+            "press 1 to leave",
+            "press one to leave",
+            # Business hours messages
+            "business hours",
+            "office hours",
+            "we are closed",
+            "we're closed",
+            "call back during",
+            "call back between",
+            # Generic answering machine
+            "answering machine",
+            "no one is available",
+            "no one available",
+            "all representatives",
+            "all agents are busy",
+            "your call is important",
+            "please hold",
+            "remain on the line",
+            "wait for the next available",
+        ]
+        text_lower = transcript.lower()
+        return any(phrase in text_lower for phrase in voicemail_phrases)
+
     def _should_hangup_call(self, bot_response: str) -> bool:
         """Check if the bot response indicates the call should end."""
         hangup_patterns = [
             "[hangup]",
             "[end_call]",
             "[disconnect]",
+            "[[ hang up]]",
+            "[[hang up]]",
+            "[[ hangup]]",
+            "[[hangup]]",
             "<hangup>",
             "<end_call>",
             "goodbye",
             "have a great day",
             "have a good day",
             "take care",
+            "talk soon",
             "talk to you later",
             "thanks for your time",
             "thank you for your time",
@@ -1362,6 +1426,24 @@ class VoiceBot:
         self.should_hangup = True
         if self.on_hangup:
             self.on_hangup()
+
+    async def _leave_voicemail(self):
+        """Leave voicemail message and hang up when answering machine detected."""
+        vm_message = self.config.vm_message
+
+        if vm_message:
+            log.info(
+                f"Bot {self.bot_id}: Leaving voicemail message: '{vm_message[:50]}...'"
+            )
+            # Speak the voicemail message
+            await self._speak(vm_message)
+            # Wait a moment for audio to finish
+            await asyncio.sleep(0.5)
+        else:
+            log.info(f"Bot {self.bot_id}: No voicemail message configured, hanging up")
+
+        # Hang up after leaving message (or immediately if no message)
+        self.request_hangup()
 
     async def _send_application_link(self):
         """Send application link via SMS if not already sent."""
@@ -1497,12 +1579,45 @@ class VoiceBot:
 
         total_time = (time.time() - start_time) * 1000
         log.info(f"Bot {self.bot_id}: start() completed in {total_time:.0f}ms")
+
+        # Start no-speech timeout monitoring task
+        self.last_speech_time = time.time()
+        self._no_speech_timeout_task = asyncio.create_task(
+            self._monitor_no_speech_timeout()
+        )
+
         return True
+
+    async def _monitor_no_speech_timeout(self):
+        """Monitor for no human speech and hang up if timeout exceeded."""
+        while self.state not in (BotState.ENDED,):
+            await asyncio.sleep(10)  # Check every 10 seconds
+
+            if self.state == BotState.ENDED:
+                break
+
+            time_since_speech = time.time() - self.last_speech_time
+            if time_since_speech >= self.no_speech_timeout_seconds:
+                log.warning(
+                    f"Bot {self.bot_id}: No speech detected for {time_since_speech:.0f}s, "
+                    f"triggering hangup (timeout={self.no_speech_timeout_seconds}s)"
+                )
+                self.request_hangup()
+                break
 
     async def stop(self):
         """Stop the bot and cleanup."""
         self._set_state(BotState.ENDED)
         self.metrics.call_ended = datetime.now()
+
+        # Cancel no-speech timeout task
+        if self._no_speech_timeout_task and not self._no_speech_timeout_task.done():
+            self._no_speech_timeout_task.cancel()
+            try:
+                await self._no_speech_timeout_task
+            except asyncio.CancelledError:
+                pass
+            self._no_speech_timeout_task = None
 
         # Cancel pending response task to prevent orphaned coroutines
         if self._response_task and not self._response_task.done():
@@ -1584,6 +1699,9 @@ class VoiceBot:
         if not transcript.strip():
             return
 
+        # Reset no-speech timeout - human is speaking
+        self.last_speech_time = time.time()
+
         log.info(
             "stt_transcript",
             bot_id=self.bot_id,
@@ -1606,6 +1724,15 @@ class VoiceBot:
 
         # Process final transcripts
         if is_final:
+            # Check for voicemail/answering machine - leave message and hang up
+            if self._is_voicemail_greeting(transcript):
+                log.warning(
+                    f"Bot {self.bot_id}: Voicemail detected in transcript: '{transcript[:100]}...'"
+                )
+                # Leave voicemail message if configured, then hang up
+                asyncio.create_task(self._leave_voicemail())
+                return
+
             # Track qualification answers for SMS trigger
             if self._contains_dollar_amount(transcript):
                 self.got_dollar_amount = True
@@ -1738,6 +1865,11 @@ class VoiceBot:
                     )
                 )
 
+                # Check if the bot wants to hang up the call
+                if self._should_hangup_call(full_response):
+                    log.info(f"Bot {self.bot_id}: Hangup pattern detected in response")
+                    self.request_hangup()
+
         except Exception as e:
             log.error(f"Response error: {e}")
             await self._speak("Sorry, I had trouble with that.")
@@ -1808,6 +1940,20 @@ class VoiceBot:
                 self.on_audio_output(chunk)
                 await asyncio.sleep(0)
 
+    def _sanitize_tts_input(self, text: str) -> str:
+        """Sanitize text for TTS to prevent audio artifacts and injection.
+
+        Removes control characters and normalizes whitespace that could
+        cause TTS engines to produce static or unexpected audio.
+        """
+        # Remove control characters (0x00-0x1F except newline/tab)
+        sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        # Normalize multiple spaces/newlines
+        sanitized = re.sub(r"\s+", " ", sanitized)
+        # Remove any SSML-like tags that could confuse TTS
+        sanitized = re.sub(r"<[^>]+>", "", sanitized)
+        return sanitized.strip()
+
     async def _speak(self, text: str, record_conversation: bool = True):
         """Speak text using TTS with sentence streaming."""
         self._set_state(BotState.SPEAKING)
@@ -1816,6 +1962,9 @@ class VoiceBot:
         self.speech_interrupted = False
 
         try:
+            # Sanitize input to prevent TTS artifacts
+            text = self._sanitize_tts_input(text)
+
             # Split into sentences for streaming
             sentences = re.split(r"(?<=[.!?])\s+", text)
 
@@ -1826,6 +1975,11 @@ class VoiceBot:
                 if self.speech_interrupted:
                     log.info("TTS interrupted, stopping")
                     break
+
+                # Sanitize each sentence as well
+                sentence = self._sanitize_tts_input(sentence)
+                if not sentence:
+                    continue
 
                 # Synthesize sentence
                 tts_start = time.time()
@@ -1977,6 +2131,32 @@ async def create_voice_bot(
         prompt = agent_settings.get("prompt")
         if prompt:
             config.system_prompt = prompt
+
+        # LLM provider selection (groq or gemini)
+        llm_provider = agent_settings.get("llm_provider")
+        if llm_provider:
+            config.llm_provider = llm_provider.lower()
+            log.info(f"Applied llm_provider: {config.llm_provider}")
+
+        # If using Gemini, get the API key from environment
+        if config.llm_provider == "gemini":
+            import os
+
+            gemini_key = os.getenv("GEMINI_API_KEY", "")
+            if gemini_key:
+                config.gemini_api_key = gemini_key
+                log.info("Using Gemini LLM provider")
+            else:
+                log.warning(
+                    "Gemini provider selected but GEMINI_API_KEY not set, falling back to Groq"
+                )
+                config.llm_provider = "groq"
+
+        # Voicemail message from agent settings
+        vm_message = agent_settings.get("vm_message")
+        if vm_message:
+            config.vm_message = vm_message
+            log.info(f"Applied vm_message: '{vm_message[:50]}...'")
 
     # Create bot
     bot = VoiceBot(

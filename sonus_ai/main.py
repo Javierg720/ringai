@@ -71,10 +71,13 @@ def get_active_calls_from_signalwire() -> List[Dict[str, Any]]:
     """
     try:
         # Try to get from SignalWire manager directly
+        import asyncio
         from core.signalwire_manager import get_signalwire_manager
 
         manager = get_signalwire_manager()
-        call_sids = manager.list_active_calls()
+        loop = asyncio.new_event_loop()
+        call_sids = loop.run_until_complete(manager.list_active_calls())
+        loop.close()
 
         calls = []
         for sid in call_sids:

@@ -1522,7 +1522,7 @@ class PredictiveDialer:
                     from core.signalwire_manager import get_signalwire_manager
 
                     sw_manager = get_signalwire_manager()
-                    active_call_sids = set(sw_manager.list_active_calls())
+                    active_call_sids = set(await sw_manager.list_active_calls())
                     log.debug(f"SignalWire active calls: {len(active_call_sids)}")
                 except Exception as e:
                     log.warning(f"Could not get active calls from SignalWire: {e}")

@@ -148,6 +148,70 @@ with info_col3:
 
 st.markdown("---")
 
+# ==================== DIALER SETTINGS ====================
+st.markdown("### Dialer Settings")
+
+# Get current dialer settings
+try:
+    dialer_response = requests.get(f"{API_BASE_URL}/dialer/settings", timeout=5)
+    if dialer_response.status_code == 200:
+        dialer_settings = dialer_response.json()
+        current_max_bots = dialer_settings.get("max_bots", 20)
+        current_ratio = dialer_settings.get("ratio", 2.0)
+    else:
+        current_max_bots = 20
+        current_ratio = 2.0
+except:
+    current_max_bots = 20
+    current_ratio = 2.0
+
+dialer_col1, dialer_col2 = st.columns(2)
+
+with dialer_col1:
+    new_max_bots = st.number_input(
+        "Max Concurrent Calls",
+        min_value=1,
+        max_value=200,
+        value=current_max_bots,
+        help="Maximum number of simultaneous calls the dialer can make",
+    )
+
+    if st.button("Update Max Calls", use_container_width=True):
+        try:
+            response = requests.post(
+                f"{API_BASE_URL}/dialer/settings?max_bots={new_max_bots}", timeout=5
+            )
+            if response.status_code == 200:
+                st.success(f"Max concurrent calls set to {new_max_bots}")
+            else:
+                st.error(f"Failed to update: {response.text}")
+        except Exception as e:
+            st.error(f"Failed to update: {str(e)}")
+
+with dialer_col2:
+    new_ratio = st.number_input(
+        "Dial Ratio",
+        min_value=1.0,
+        max_value=5.0,
+        value=float(current_ratio),
+        step=0.1,
+        help="How many leads to dial per available agent (e.g., 2.0 = dial 2 leads for every 1 agent)",
+    )
+
+    if st.button("Update Ratio", use_container_width=True):
+        try:
+            response = requests.post(
+                f"{API_BASE_URL}/dialer/settings?ratio={new_ratio}", timeout=5
+            )
+            if response.status_code == 200:
+                st.success(f"Dial ratio set to {new_ratio}")
+            else:
+                st.error(f"Failed to update: {response.text}")
+        except Exception as e:
+            st.error(f"Failed to update: {str(e)}")
+
+st.markdown("---")
+
 # ==================== SERVER CONTROLS ====================
 st.markdown("### Server Controls")
 
@@ -158,10 +222,14 @@ with ctrl_col1:
         "Test SignalWire Connection", use_container_width=True, type="primary"
     ):
         try:
+            import asyncio
             from core.signalwire_manager import get_signalwire_manager
 
             manager = get_signalwire_manager()
-            info = manager.get_account_info()
+            # Run async function synchronously
+            loop = asyncio.new_event_loop()
+            info = loop.run_until_complete(manager.get_account_info())
+            loop.close()
             st.success(
                 f"Connected to SignalWire!\nAccount: {info.get('friendly_name', 'Unknown')}"
             )
@@ -171,10 +239,14 @@ with ctrl_col1:
 with ctrl_col2:
     if st.button("List Active Calls", use_container_width=True):
         try:
+            import asyncio
             from core.signalwire_manager import get_signalwire_manager
 
             manager = get_signalwire_manager()
-            calls = manager.list_active_calls()
+            # Run async function synchronously
+            loop = asyncio.new_event_loop()
+            calls = loop.run_until_complete(manager.list_active_calls())
+            loop.close()
             if calls:
                 st.success(f"Found {len(calls)} active call(s)")
                 for sid in calls:
