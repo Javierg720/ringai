@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sonus AI - Test Phone</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jssip/3.10.0/jssip.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            min-height: 100vh;
+            background: linear-gradient(135deg, #0a0a0f 0%, #1a1a2e 50%, #0f0f1a 100%);
+            font-family: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+        }
+
+        /* Animated background */
+        .bg-animation {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            z-index: 0;
+        }
+
+        .bg-animation::before {
+            content: '';
+            position: absolute;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            background: radial-gradient(circle at center, rgba(99, 102, 241, 0.1) 0%, transparent 50%);
+            animation: pulse 8s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); opacity: 0.5; }
+            50% { transform: scale(1.1); opacity: 0.8; }
+        }
+
+        /* Floating orbs */
+        .orb {
+            position: absolute;
+            border-radius: 50%;
+            filter: blur(40px);
+            animation: float 6s ease-in-out infinite;
+        }
+
+        .orb-1 {
+            width: 300px;
+            height: 300px;
+            background: rgba(99, 102, 241, 0.3);
+            top: 10%;
+            left: 10%;
+            animation-delay: 0s;
+        }
+
+        .orb-2 {
+            width: 200px;
+            height: 200px;
+            background: rgba(139, 92, 246, 0.3);
+            bottom: 20%;
+            right: 15%;
+            animation-delay: 2s;
+        }
+
+        .orb-3 {
+            width: 150px;
+            height: 150px;
+            background: rgba(59, 130, 246, 0.3);
+            top: 50%;
+            right: 30%;
+            animation-delay: 4s;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            50% { transform: translateY(-20px) rotate(5deg); }
+        }
+
+        /* Phone container */
+        .phone-container {
+            position: relative;
+            z-index: 10;
+            width: 380px;
+            background: rgba(20, 20, 30, 0.8);
+            backdrop-filter: blur(20px);
+            border-radius: 40px;
+            padding: 40px 30px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 
+                0 25px 50px -12px rgba(0, 0, 0, 0.5),
+                0 0 0 1px rgba(255, 255, 255, 0.05),
+                inset 0 1px 0 rgba(255, 255, 255, 0.1);
+        }
+
+        /* Header */
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+
+        .logo {
+            width: 60px;
+            height: 60px;
+            background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+            border-radius: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0 auto 15px;
+            box-shadow: 0 10px 30px rgba(99, 102, 241, 0.4);
+        }
+
+        .logo svg {
+            width: 32px;
+            height: 32px;
+            fill: white;
+        }
+
+        .title {
+            color: white;
+            font-size: 24px;
+            font-weight: 600;
+            letter-spacing: -0.5px;
+        }
+
+        .subtitle {
+            color: rgba(255, 255, 255, 0.5);
+            font-size: 14px;
+            margin-top: 5px;
+        }
+
+        /* Status indicator */
+        .status-bar {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 12px 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 100px;
+            margin-bottom: 30px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #ef4444;
+            transition: all 0.3s ease;
+        }
+
+        .status-dot.connected {
+            background: #22c55e;
+            box-shadow: 0 0 10px rgba(34, 197, 94, 0.5);
+            animation: pulse-dot 2s ease-in-out infinite;
+        }
+
+        .status-dot.connecting {
+            background: #f59e0b;
+            animation: blink 1s ease-in-out infinite;
+        }
+
+        .status-dot.calling {
+            background: #6366f1;
+            animation: pulse-dot 1s ease-in-out infinite;
+        }
+
+        @keyframes pulse-dot {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.2); opacity: 0.8; }
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+
+        .status-text {
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        /* Call timer */
+        .call-timer {
+            display: none;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        .call-timer.active {
+            display: block;
+        }
+
+        .timer-display {
+            font-size: 48px;
+            font-weight: 200;
+            color: white;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 2px;
+        }
+
+        .caller-info {
+            color: rgba(255, 255, 255, 0.5);
+            font-size: 14px;
+            margin-top: 5px;
+        }
+
+        /* Audio visualizer */
+        .visualizer {
+            display: none;
+            justify-content: center;
+            align-items: flex-end;
+            gap: 4px;
+            height: 60px;
+            margin-bottom: 30px;
+        }
+
+        .visualizer.active {
+            display: flex;
+        }
+
+        .bar {
+            width: 6px;
+            background: linear-gradient(to top, #6366f1, #8b5cf6);
+            border-radius: 3px;
+            animation: visualize 0.5s ease-in-out infinite alternate;
+        }
+
+        .bar:nth-child(1) { height: 20px; animation-delay: 0s; }
+        .bar:nth-child(2) { height: 35px; animation-delay: 0.1s; }
+        .bar:nth-child(3) { height: 25px; animation-delay: 0.2s; }
+        .bar:nth-child(4) { height: 45px; animation-delay: 0.3s; }
+        .bar:nth-child(5) { height: 30px; animation-delay: 0.4s; }
+        .bar:nth-child(6) { height: 50px; animation-delay: 0.5s; }
+        .bar:nth-child(7) { height: 35px; animation-delay: 0.6s; }
+        .bar:nth-child(8) { height: 25px; animation-delay: 0.7s; }
+        .bar:nth-child(9) { height: 40px; animation-delay: 0.8s; }
+        .bar:nth-child(10) { height: 20px; animation-delay: 0.9s; }
+
+        @keyframes visualize {
+            to { height: 60px; }
+        }
+
+        /* Bot selector */
+        .bot-selector {
+            margin-bottom: 25px;
+        }
+
+        .bot-selector label {
+            display: block;
+            color: rgba(255, 255, 255, 0.6);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+        }
+
+        .bot-selector select {
+            width: 100%;
+            padding: 15px 20px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            color: white;
+            font-size: 16px;
+            cursor: pointer;
+            appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='rgba(255,255,255,0.5)' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 15px center;
+            transition: all 0.3s ease;
+        }
+
+        .bot-selector select:hover {
+            background-color: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .bot-selector select:focus {
+            outline: none;
+            border-color: #6366f1;
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
+        }
+
+        .bot-selector select option {
+            background: #1a1a2e;
+            color: white;
+        }
+
+        /* Call button */
+        .call-btn {
+            width: 100%;
+            padding: 18px;
+            border: none;
+            border-radius: 16px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        .call-btn.call {
+            background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
+            color: white;
+            box-shadow: 0 10px 30px rgba(34, 197, 94, 0.3);
+        }
+
+        .call-btn.call:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 15px 40px rgba(34, 197, 94, 0.4);
+        }
+
+        .call-btn.call:active {
+            transform: translateY(0);
+        }
+
+        .call-btn.hangup {
+            background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+            color: white;
+            box-shadow: 0 10px 30px rgba(239, 68, 68, 0.3);
+        }
+
+        .call-btn.hangup:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 15px 40px rgba(239, 68, 68, 0.4);
+        }
+
+        .call-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none !important;
+        }
+
+        .call-btn svg {
+            width: 24px;
+            height: 24px;
+        }
+
+        /* Logs */
+        .logs {
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 12px;
+            max-height: 120px;
+            overflow-y: auto;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-size: 11px;
+        }
+
+        .logs::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .logs::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        .logs::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 3px;
+        }
+
+        .log-entry {
+            color: rgba(255, 255, 255, 0.6);
+            padding: 3px 0;
+        }
+
+        .log-entry.success {
+            color: #22c55e;
+        }
+
+        .log-entry.error {
+            color: #ef4444;
+        }
+
+        .log-entry.info {
+            color: #6366f1;
+        }
+
+        /* Audio element */
+        #remoteAudio {
+            display: none;
+        }
+
+        /* Responsive */
+        @media (max-width: 420px) {
+            .phone-container {
+                width: 100%;
+                min-height: 100vh;
+                border-radius: 0;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="bg-animation">
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+        <div class="orb orb-3"></div>
+    </div>
+
+    <div class="phone-container">
+        <div class="header">
+            <div class="logo">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
+                </svg>
+            </div>
+            <h1 class="title">Sonus AI</h1>
+            <p class="subtitle">Voice Bot Test Console</p>
+        </div>
+
+        <div class="status-bar">
+            <div class="status-dot" id="statusDot"></div>
+            <span class="status-text" id="statusText">Initializing...</span>
+        </div>
+
+        <div class="call-timer" id="callTimer">
+            <div class="timer-display" id="timerDisplay">00:00</div>
+            <div class="caller-info">Connected to Bot <span id="connectedBot">9092</span></div>
+        </div>
+
+        <div class="visualizer" id="visualizer">
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+        </div>
+
+        <div class="bot-selector" id="botSelector">
+            <label>Select Bot Extension</label>
+            <select id="botExtension">
+                <option value="9092">Bot 9092 (Primary)</option>
+                <option value="9093">Bot 9093</option>
+                <option value="9094">Bot 9094</option>
+                <option value="9095">Bot 9095</option>
+                <option value="9096">Bot 9096</option>
+                <option value="9097">Bot 9097</option>
+                <option value="9098">Bot 9098</option>
+                <option value="9099">Bot 9099</option>
+                <option value="9100">Bot 9100</option>
+            </select>
+        </div>
+
+        <button class="call-btn call" id="callBtn" disabled>
+            <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 00-1.01.24l-1.57 1.97c-2.83-1.35-5.48-3.9-6.89-6.83l1.95-1.66c.27-.28.35-.67.24-1.02-.37-1.11-.56-2.3-.56-3.53 0-.54-.45-.99-.99-.99H4.19C3.65 3 3 3.24 3 3.99 3 13.28 10.73 21 20.01 21c.71 0 .99-.63.99-1.18v-3.45c0-.54-.45-.99-.99-.99z"/>
+            </svg>
+            Call Bot
+        </button>
+
+        <div class="logs" id="logs"></div>
+
+        <audio id="remoteAudio" autoplay></audio>
+    </div>
+
+    <script>
+        // Configuration
+        const CONFIG = {
+            server: '3.151.198.109',
+            wsPort: 8089,
+            sipUser: 'webphone',
+            sipPassword: 'webphone123',
+            realm: '3.151.198.109'
+        };
+
+        // Elements
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const callBtn = document.getElementById('callBtn');
+        const botSelector = document.getElementById('botSelector');
+        const botExtension = document.getElementById('botExtension');
+        const callTimer = document.getElementById('callTimer');
+        const timerDisplay = document.getElementById('timerDisplay');
+        const connectedBot = document.getElementById('connectedBot');
+        const visualizer = document.getElementById('visualizer');
+        const logs = document.getElementById('logs');
+        const remoteAudio = document.getElementById('remoteAudio');
+
+        let ua = null;
+        let currentSession = null;
+        let timerInterval = null;
+        let callSeconds = 0;
+
+        // Logging
+        function log(message, type = '') {
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+            logs.appendChild(entry);
+            logs.scrollTop = logs.scrollHeight;
+            console.log(message);
+        }
+
+        // Update status
+        function setStatus(status, text) {
+            statusDot.className = 'status-dot ' + status;
+            statusText.textContent = text;
+        }
+
+        // Timer functions
+        function startTimer() {
+            callSeconds = 0;
+            updateTimerDisplay();
+            timerInterval = setInterval(() => {
+                callSeconds++;
+                updateTimerDisplay();
+            }, 1000);
+        }
+
+        function stopTimer() {
+            if (timerInterval) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+            }
+        }
+
+        function updateTimerDisplay() {
+            const mins = Math.floor(callSeconds / 60).toString().padStart(2, '0');
+            const secs = (callSeconds % 60).toString().padStart(2, '0');
+            timerDisplay.textContent = `${mins}:${secs}`;
+        }
+
+        // Initialize JsSIP
+        function initPhone() {
+            log('Initializing WebPhone...', 'info');
+            setStatus('connecting', 'Connecting...');
+
+            const socket = new JsSIP.WebSocketInterface(`wss://${CONFIG.server}:${CONFIG.wsPort}/ws`);
+            
+            const configuration = {
+                sockets: [socket],
+                uri: `sip:${CONFIG.sipUser}@${CONFIG.server}`,
+                password: CONFIG.sipPassword,
+                realm: CONFIG.realm,
+                display_name: 'Sonus WebPhone',
+                register: true,
+                register_expires: 300,
+                session_timers: false
+            };
+
+            ua = new JsSIP.UA(configuration);
+
+            ua.on('registered', () => {
+                log('Registered successfully!', 'success');
+                setStatus('connected', 'Ready to call');
+                callBtn.disabled = false;
+            });
+
+            ua.on('unregistered', () => {
+                log('Unregistered', 'info');
+                setStatus('', 'Disconnected');
+                callBtn.disabled = true;
+            });
+
+            ua.on('registrationFailed', (e) => {
+                log(`Registration failed: ${e.cause}`, 'error');
+                setStatus('', 'Registration Failed');
+                callBtn.disabled = true;
+            });
+
+            ua.on('connected', () => {
+                log('WebSocket connected', 'success');
+            });
+
+            ua.on('disconnected', () => {
+                log('WebSocket disconnected', 'error');
+                setStatus('', 'Disconnected');
+                callBtn.disabled = true;
+            });
+
+            ua.start();
+        }
+
+        // Make call
+        function makeCall() {
+            const extension = botExtension.value;
+            log(`Calling bot ${extension}...`, 'info');
+            setStatus('calling', `Calling ${extension}...`);
+
+            const options = {
+                mediaConstraints: { audio: true, video: false },
+                pcConfig: {
+                    iceServers: [
+                        { urls: 'stun:stun.l.google.com:19302' }
+                    ]
+                }
+            };
+
+            currentSession = ua.call(`sip:${extension}@${CONFIG.server}`, options);
+
+            currentSession.on('progress', () => {
+                log('Call in progress...', 'info');
+                setStatus('calling', 'Ringing...');
+            });
+
+            currentSession.on('accepted', () => {
+                log('Call connected!', 'success');
+                setStatus('connected', 'In Call');
+                
+                // Update UI
+                callBtn.className = 'call-btn hangup';
+                callBtn.innerHTML = `
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 01-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.27 11.27 0 00-2.67-1.85.996.996 0 01-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/>
+                    </svg>
+                    End Call
+                `;
+                botSelector.style.display = 'none';
+                callTimer.classList.add('active');
+                visualizer.classList.add('active');
+                connectedBot.textContent = extension;
+                startTimer();
+            });
+
+            currentSession.on('ended', () => {
+                log('Call ended', 'info');
+                endCall();
+            });
+
+            currentSession.on('failed', (e) => {
+                log(`Call failed: ${e.cause}`, 'error');
+                endCall();
+            });
+
+            // Handle remote audio
+            currentSession.on('peerconnection', (e) => {
+                e.peerconnection.ontrack = (event) => {
+                    remoteAudio.srcObject = event.streams[0];
+                };
+            });
+        }
+
+        // End call
+        function endCall() {
+            if (currentSession) {
+                currentSession.terminate();
+                currentSession = null;
+            }
+            
+            stopTimer();
+            setStatus('connected', 'Ready to call');
+            callBtn.className = 'call-btn call';
+            callBtn.innerHTML = `
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 00-1.01.24l-1.57 1.97c-2.83-1.35-5.48-3.9-6.89-6.83l1.95-1.66c.27-.28.35-.67.24-1.02-.37-1.11-.56-2.3-.56-3.53 0-.54-.45-.99-.99-.99H4.19C3.65 3 3 3.24 3 3.99 3 13.28 10.73 21 20.01 21c.71 0 .99-.63.99-1.18v-3.45c0-.54-.45-.99-.99-.99z"/>
+                </svg>
+                Call Bot
+            `;
+            botSelector.style.display = 'block';
+            callTimer.classList.remove('active');
+            visualizer.classList.remove('active');
+        }
+
+        // Button click handler
+        callBtn.addEventListener('click', () => {
+            if (currentSession) {
+                endCall();
+            } else {
+                makeCall();
+            }
+        });
+
+        // Initialize on load
+        window.addEventListener('load', () => {
+            log('Sonus AI WebPhone v1.0', 'info');
+            initPhone();
+        });
+    </script>
+</body>
+</html>
