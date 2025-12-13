@@ -1,0 +1,478 @@
+version: '3.8'
+
+# AVR Bot Pool for Sonus AI - 20 Voice Agents
+# Ports 9092-9111 connect to AudioSocket in Asterisk
+
+services:
+  # ============================================
+  # ASR SERVICE (Deepgram)
+  # ============================================
+  avr-asr:
+    image: agentvoiceresponse/avr-asr-deepgram
+    container_name: avr-asr-deepgram
+    restart: always
+    environment:
+      - PORT=6010
+      - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY}
+      - SPEECH_RECOGNITION_LANGUAGE=en-US
+      - SPEECH_RECOGNITION_MODEL=nova-2-phonecall
+    networks:
+      - avr-net
+
+  # ============================================
+  # LLM SERVICE (Groq - FREE)
+  # ============================================
+  avr-llm:
+    image: agentvoiceresponse/avr-llm-groq
+    container_name: avr-llm-groq
+    restart: always
+    environment:
+      - PORT=6002
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - GROQ_MODEL=llama-3.3-70b-versatile
+      - TEMPERATURE=0.6
+    networks:
+      - avr-net
+
+  # ============================================
+  # TTS SERVICE (Edge TTS - FREE)
+  # ============================================
+  avr-tts:
+    image: agentvoiceresponse/avr-tts-edge
+    container_name: avr-tts-edge
+    restart: always
+    environment:
+      - PORT=6011
+      - VOICE=en-US-AvaMultilingualNeural
+      - RATE=+10%
+      - PITCH=+0Hz
+    networks:
+      - avr-net
+
+  # ============================================
+  # AVR BOT AGENTS (20 instances)
+  # ============================================
+  avr-bot-9092:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9092
+    restart: always
+    environment:
+      - PORT=9092
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9092:9092"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9093:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9093
+    restart: always
+    environment:
+      - PORT=9093
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9093:9093"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9094:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9094
+    restart: always
+    environment:
+      - PORT=9094
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9094:9094"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9095:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9095
+    restart: always
+    environment:
+      - PORT=9095
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9095:9095"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9096:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9096
+    restart: always
+    environment:
+      - PORT=9096
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9096:9096"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9097:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9097
+    restart: always
+    environment:
+      - PORT=9097
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9097:9097"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9098:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9098
+    restart: always
+    environment:
+      - PORT=9098
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9098:9098"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9099:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9099
+    restart: always
+    environment:
+      - PORT=9099
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9099:9099"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9100:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9100
+    restart: always
+    environment:
+      - PORT=9100
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9100:9100"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9101:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9101
+    restart: always
+    environment:
+      - PORT=9101
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9101:9101"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9102:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9102
+    restart: always
+    environment:
+      - PORT=9102
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9102:9102"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9103:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9103
+    restart: always
+    environment:
+      - PORT=9103
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9103:9103"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9104:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9104
+    restart: always
+    environment:
+      - PORT=9104
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9104:9104"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9105:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9105
+    restart: always
+    environment:
+      - PORT=9105
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9105:9105"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9106:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9106
+    restart: always
+    environment:
+      - PORT=9106
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9106:9106"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9107:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9107
+    restart: always
+    environment:
+      - PORT=9107
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9107:9107"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9108:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9108
+    restart: always
+    environment:
+      - PORT=9108
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9108:9108"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9109:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9109
+    restart: always
+    environment:
+      - PORT=9109
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9109:9109"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9110:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9110
+    restart: always
+    environment:
+      - PORT=9110
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9110:9110"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+  avr-bot-9111:
+    image: agentvoiceresponse/avr-core
+    container_name: avr-bot-9111
+    restart: always
+    environment:
+      - PORT=9111
+      - ASR_URL=http://avr-asr:6010/speech-to-text-stream
+      - LLM_URL=http://avr-llm:6002/prompt-stream
+      - TTS_URL=http://avr-tts:6011/text-to-speech-stream
+      - INTERRUPT_LISTENING=false
+      - MIN_SPEECH_MS=500
+      - VAD_SENSITIVITY=3
+    ports:
+      - "9111:9111"
+    depends_on:
+      - avr-asr
+      - avr-llm
+      - avr-tts
+    networks:
+      - avr-net
+
+networks:
+  avr-net:
+    name: avr-net
+    driver: bridge
