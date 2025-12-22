@@ -30,9 +30,10 @@ from utils.config import get_config
 API_BASE_URL = os.getenv("API_BASE_URL", "https://dialer.ringai.us")
 
 TEST_VOICE_PHRASE = (
-    "Hi there! This is a test of the voice you selected. "
-    "I hope this sounds natural and pleasant to you. "
-    "Let me know if you'd like to try a different voice."
+    "Perfect — super quick and I'll let ya go. "
+    "We are doing a round of pre-approvals today and your business came up for up to two-fifty, no personal guarantee. "
+    "Just gotta confirm two quick things so I don't send it to the wrong guy — "
+    "you still doing at least fifteen grand monthly and keeping the balance positive?"
 )
 
 # Edge TTS voices - the good ones for sales
@@ -200,6 +201,8 @@ db = get_db()
 # Minimal session state - just track which agent we're editing (None = create new)
 if "selected_agent_id" not in st.session_state:
     st.session_state.selected_agent_id = None
+if "previous_agent_id" not in st.session_state:
+    st.session_state.previous_agent_id = None
 
 # Show save confirmation message if set
 if st.session_state.get("save_success_msg"):
@@ -233,11 +236,29 @@ if agents:
 
         # Update selected_agent_id based on selection
         if selected == "+ Create New Agent":
-            st.session_state.selected_agent_id = None
+            new_agent_id = None
         else:
             agent = next((a for a in agents if a["name"] == selected), None)
-            if agent:
-                st.session_state.selected_agent_id = agent["id"]
+            new_agent_id = agent["id"] if agent else None
+
+        # Clear widget state when agent changes to force reload from DB
+        if new_agent_id != st.session_state.previous_agent_id:
+            old_id = st.session_state.previous_agent_id
+            if old_id is not None:
+                # Clear old agent's widget keys
+                old_key = str(old_id)
+                for key in list(st.session_state.keys()):
+                    if isinstance(key, str) and key.endswith(f"_{old_key}"):
+                        del st.session_state[key]
+            # Also clear new agent's widget keys to force fresh load
+            if new_agent_id is not None:
+                new_key = str(new_agent_id)
+                for key in list(st.session_state.keys()):
+                    if isinstance(key, str) and key.endswith(f"_{new_key}"):
+                        del st.session_state[key]
+            st.session_state.previous_agent_id = new_agent_id
+
+        st.session_state.selected_agent_id = new_agent_id
 
     with col2:
         if st.session_state.selected_agent_id:
@@ -309,7 +330,10 @@ agent_data = None
 is_editing = st.session_state.selected_agent_id is not None
 
 if is_editing:
-    agent_data = db.get_agent(st.session_state.selected_agent_id)
+    agent_data = db.get_agent(int(st.session_state.selected_agent_id))
+
+# Use unique keys for all form fields to ensure proper state management
+agent_id_str = str(st.session_state.selected_agent_id) if is_editing else "new"
 
 form_title = f"Edit: {agent_data['name']}" if agent_data else "Create New Agent"
 st.markdown(f"### {form_title}")
@@ -336,7 +360,7 @@ with voice_col1:
         "Voice",
         voice_labels,
         index=current_idx,
-        key="voice_select",
+        key=f"voice_select_{agent_id_str}",
         label_visibility="collapsed",
     )
     selected_voice = voice_options[voice_labels.index(selected_voice_label)]
@@ -348,9 +372,6 @@ with voice_col2:
             if audio:
                 play_audio(audio)
                 st.success(f"Playing: {selected_voice_label}")
-
-# Use unique keys for all form fields to ensure proper state management
-agent_id_str = str(st.session_state.selected_agent_id) if is_editing else "new"
 
 # Main form
 with st.form("agent_form", clear_on_submit=False):
@@ -386,32 +407,35 @@ Guidelines:
     col1, col2 = st.columns(2)
 
     with col1:
-        speed = st.slider(
+        db_speed = float(agent_data.get("speed", 1.0)) if agent_data else 1.0
+        speed = st.number_input(
             "Speed",
-            0.5,
-            2.0,
-            value=float(agent_data.get("speed", 1.0)) if agent_data else 1.0,
+            min_value=0.5,
+            max_value=2.0,
+            value=max(0.5, min(2.0, db_speed)),
             step=0.1,
             help="1.0 = normal speed",
             key=f"speed_{agent_id_str}",
         )
 
-        pitch = st.slider(
+        db_pitch = float(agent_data.get("pitch", 1.0)) if agent_data else 1.0
+        pitch = st.number_input(
             "Pitch",
-            0.8,
-            1.2,
-            value=float(agent_data.get("pitch", 1.0)) if agent_data else 1.0,
-            step=0.01,
-            help="1.0 = normal pitch (fine adjustment: 0.01 steps)",
+            min_value=0.5,
+            max_value=1.5,
+            value=max(0.5, min(1.5, db_pitch)),
+            step=0.05,
+            help="1.0 = normal pitch",
             key=f"pitch_{agent_id_str}",
         )
 
     with col2:
-        temperature = st.slider(
+        db_temp = float(agent_data.get("temperature", 0.7)) if agent_data else 0.7
+        temperature = st.number_input(
             "Temperature",
-            0.0,
-            1.0,
-            value=float(agent_data.get("temperature", 0.7)) if agent_data else 0.7,
+            min_value=0.0,
+            max_value=1.0,
+            value=max(0.0, min(1.0, db_temp)),
             step=0.05,
             help="Lower = more focused, Higher = more creative",
             key=f"temp_{agent_id_str}",
@@ -481,7 +505,9 @@ if submitted:
             agent_id = int(st.session_state.selected_agent_id)
 
             # Debug: show what we're saving
-            # st.info(f"Saving prompt ({len(prompt)} chars) to agent {agent_id}")
+            st.info(
+                f"DEBUG: Saving speed={speed}, pitch={pitch}, temp={temperature} to agent {agent_id}"
+            )
 
             success = db.update_agent(
                 agent_id,
@@ -538,6 +564,8 @@ if st.session_state.selected_agent_id:
 
     agent = db.get_agent(st.session_state.selected_agent_id)
     if agent:
+        # Phone Call Test
+        st.markdown("#### 📞 Test via Phone Call")
         col1, col2, col3 = st.columns([2, 1, 1])
 
         with col1:
@@ -563,7 +591,7 @@ if st.session_state.selected_agent_id:
                     st.warning("Enter a valid phone number")
                 else:
                     try:
-                        from core.signalwire_manager import get_signalwire_manager
+                        import asyncio
 
                         # Format phone
                         formatted = (
@@ -584,10 +612,17 @@ if st.session_state.selected_agent_id:
                             test_first_name.strip() if test_first_name else "there"
                         )
 
-                        sw = get_signalwire_manager()
-                        result = asyncio.get_event_loop().run_until_complete(
-                            sw.originate(
-                                endpoint=formatted,
+                        from core.asterisk_ami import get_ami_client
+
+                        loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(loop)
+                        ami = loop.run_until_complete(get_ami_client())
+                        result = loop.run_until_complete(
+                            ami.originate_call(
+                                destination=formatted.replace("+", ""),
+                                caller_id="+13056024475",
+                                extension="9092",
+                                context="audiosocket-dial",
                                 variables={
                                     "agent_id": str(agent["id"]),
                                     "agent_name": agent["name"],
@@ -596,9 +631,89 @@ if st.session_state.selected_agent_id:
                                 },
                             )
                         )
-                        st.success(f"Calling {formatted}...")
+                        loop.close()
+                        if result.get("Response") == "Success":
+                            st.success(f"Calling {formatted} via VoIP Studio...")
+                        else:
+                            st.error(
+                                f"Call failed: {result.get('Message', 'Unknown error')}"
+                            )
                     except Exception as e:
                         st.error(f"Call failed: {e}")
+
+        # WebPhone Test (AVR Bots)
+        st.markdown("#### 🎧 Test via WebPhone (No PSTN Cost)")
+        st.caption("Call the AI agent directly from your browser - no phone charges!")
+
+        webphone_col1, webphone_col2 = st.columns([3, 1])
+
+        with webphone_col1:
+            # Extension selector (9092-9111 are AVR bot ports)
+            bot_extension = st.selectbox(
+                "Bot Extension",
+                options=[str(p) for p in range(9092, 9112)],
+                index=0,
+                key=f"webphone_ext_{agent_id_str}",
+                help="Select which AVR bot to connect to (9092-9111)",
+            )
+
+        with webphone_col2:
+            if st.button("🎧 Open WebPhone", type="primary", use_container_width=True):
+                # Store agent config for AVR bot
+                try:
+                    import httpx
+
+                    # Call the API to set up config for this test call
+                    response = httpx.post(
+                        f"{API_BASE_URL}/avr/webphone/test",
+                        params={
+                            "agent_id": agent["id"],
+                            "extension": bot_extension,
+                        },
+                        timeout=10.0,
+                    )
+
+                    if response.status_code == 200:
+                        result = response.json()
+                        st.session_state.webphone_call_id = result.get("call_id")
+                        st.session_state.webphone_extension = bot_extension
+                        st.session_state.show_webphone = True
+                        st.success(
+                            f"✓ Config loaded for {agent['name']}. "
+                            f"Dial extension **{bot_extension}** in the WebPhone below."
+                        )
+                    else:
+                        st.error(f"Failed to set up test: {response.text}")
+                except Exception as e:
+                    st.error(f"Error setting up WebPhone test: {e}")
+                    # Still show webphone even if config fails
+                    st.session_state.show_webphone = True
+
+        # Show WebPhone iframe if activated
+        if st.session_state.get("show_webphone"):
+            st.markdown("---")
+            st.markdown("##### WebPhone")
+
+            # Instructions
+            ext = st.session_state.get("webphone_extension", "9092")
+            st.info(
+                f"1. Click **Register** to connect to Asterisk\n"
+                f"2. Enter extension **{ext}** in the dial pad\n"
+                f"3. Click **Call** to talk to **{agent['name']}**"
+            )
+
+            # WebPhone iframe
+            webphone_url = f"{API_BASE_URL}/webphone.html"
+            st.components.v1.iframe(
+                webphone_url,
+                height=500,
+                scrolling=False,
+            )
+
+            # Close button
+            if st.button("Close WebPhone"):
+                st.session_state.show_webphone = False
+                st.rerun()
 
 # Footer
 st.markdown("---")

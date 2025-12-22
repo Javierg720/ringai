@@ -183,34 +183,51 @@ def get_campaign_name(campaign_id: Optional[int]) -> str:
     return campaign["name"] if campaign else "Unknown"
 
 
-async def initiate_call(phone: str, lead_id: int):
-    """Initiate immediate call to lead via SignalWire.
+async def initiate_call(phone: str, lead_id: int, agent_id: int = None):
+    """Initiate immediate call to lead via Asterisk/VoIP Studio.
 
     Args:
         phone: Phone number to call
         lead_id: Lead ID for tracking
+        agent_id: Optional agent ID for the call
     """
     try:
-        from core.signalwire_manager import get_signalwire_manager
+        from core.asterisk_ami import get_ami_client
 
-        manager = get_signalwire_manager()
+        ami = await get_ami_client()
         db = get_db()
 
-        # Originate call via SignalWire
-        result = await manager.originate(
-            endpoint=phone, variables={"LEAD_ID": str(lead_id), "CALL_TYPE": "manual"}
+        # Format phone number
+        clean_phone = re.sub(r"\D", "", phone)
+        if len(clean_phone) == 10:
+            clean_phone = "1" + clean_phone
+
+        # Get caller ID from config
+        caller_id = "+13056024475"
+
+        # Originate call via Asterisk AMI to bot extension 9092
+        result = await ami.originate_call(
+            destination=clean_phone,
+            caller_id=caller_id,
+            extension="9092",
+            context="audiosocket-dial",
+            variables={
+                "LEAD_ID": str(lead_id),
+                "CALL_TYPE": "manual",
+                "agent_id": str(agent_id) if agent_id else "",
+            },
         )
 
-        if result.get("success") or result.get("call_sid"):
+        if result.get("Response") == "Success":
             # Update lead attempts and last called
             db.update_lead(
                 lead_id,
                 attempts=(db.get_lead(lead_id)["attempts"] or 0) + 1,
                 last_called=datetime.now().isoformat(),
             )
-            return True, f"Call initiated: {result.get('call_sid', 'Unknown')}"
+            return True, f"Call initiated via VoIP Studio"
         else:
-            return False, result.get("error", "Unknown error")
+            return False, result.get("Message", "Unknown error")
 
     except Exception as e:
         return False, str(e)
@@ -663,10 +680,6 @@ with tab1:
                     ):
                         with st.spinner("Initiating call..."):
                             try:
-                                # Import SignalWire manager
-                                from core.signalwire_manager import (
-                                    get_signalwire_manager,
-                                )
                                 import asyncio
 
                                 # Format phone number to E.164
@@ -684,8 +697,8 @@ with tab1:
                                     else:
                                         phone = "+1" + phone  # Add country code
 
-                                # Get SignalWire manager and originate call
-                                sw_manager = get_signalwire_manager()
+                                # Get Asterisk AMI and originate call via VoIP Studio
+                                from core.asterisk_ami import get_ami_client
 
                                 # Run async call in sync context
                                 loop = asyncio.new_event_loop()
@@ -696,11 +709,17 @@ with tab1:
                                     "selected_agent_id"
                                 )
 
+                                # Get AMI client
+                                ami = loop.run_until_complete(get_ami_client())
+
                                 result = loop.run_until_complete(
-                                    sw_manager.originate(
-                                        endpoint=phone,
+                                    ami.originate_call(
+                                        destination=phone.replace("+", ""),
+                                        caller_id="+13056024475",
+                                        extension="9092",
+                                        context="audiosocket-dial",
                                         variables={
-                                            "lead_id": lead["id"],
+                                            "lead_id": str(lead["id"]),
                                             "lead_name": lead.get(
                                                 "name", lead.get("first_name", "")
                                             ),
@@ -720,9 +739,14 @@ with tab1:
                                     last_called=datetime.now().isoformat(),
                                 )
 
-                                st.success(
-                                    f"Call initiated to {phone} (SID: {result.get('call_sid', 'N/A')[:8]}...)"
-                                )
+                                if result.get("Response") == "Success":
+                                    st.success(
+                                        f"Call initiated to {phone} via VoIP Studio"
+                                    )
+                                else:
+                                    st.error(
+                                        f"Call failed: {result.get('Message', 'Unknown error')}"
+                                    )
                                 st.rerun()
 
                             except Exception as e:

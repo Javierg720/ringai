@@ -10,8 +10,8 @@ from functools import lru_cache
 from typing import Optional
 
 from dotenv import load_dotenv
-from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings
+from pydantic import Field, field_validator, ConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load environment variables from .env file
 load_dotenv()
@@ -27,6 +27,7 @@ class Config(BaseSettings):
     SIGNALWIRE_SPACE_URL: str
     MASTER_NUMBER: str
     WEBHOOK_BASE_URL: str
+    CALLER_ID_POOL: str = ""  # Comma-separated list of caller IDs for rotation
 
     # API Keys
     GROQ_API_KEY: str = ""
@@ -60,12 +61,55 @@ class Config(BaseSettings):
     # True = SignalWire Cloud, False = Asterisk AMI
     USE_SIGNALWIRE: bool = True
 
-    class Config:
-        """Pydantic configuration."""
+    # =========================================================================
+    # AVR (Agent Voice Response) Configuration
+    # =========================================================================
 
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = True
+    # Enable AVR bot integration (uses Asterisk + AudioSocket + AVR containers)
+    USE_AVR_BOTS: bool = False
+
+    # AVR Bot Pool Configuration
+    AVR_BOT_START_PORT: int = 9092
+    AVR_BOT_END_PORT: int = 9111
+    AVR_BOT_HOST: str = "127.0.0.1"
+
+    # AVR Service URLs (used by AVR provider containers)
+    AVR_ASR_URL: str = "http://avr-asr:6010/speech-to-text-stream"
+    AVR_LLM_URL: str = "http://avr-llm:6002/prompt-stream"
+    AVR_TTS_URL: str = "http://avr-tts:6011/text-to-speech-stream"
+
+    # Asterisk AMI Configuration
+    ASTERISK_AMI_HOST: str = "127.0.0.1"
+    ASTERISK_AMI_PORT: int = 5038
+    ASTERISK_AMI_USERNAME: str = "sonus"
+    ASTERISK_AMI_PASSWORD: str = "sonus123"
+
+    # Asterisk WebSocket (for WebPhone)
+    ASTERISK_WSS_URL: str = "wss://dialer.ringai.us:8089/ws"
+    ASTERISK_DOMAIN: str = "dialer.ringai.us"
+
+    # Asterisk SIP URI for dialing (SignalWire -> Asterisk)
+    ASTERISK_SIP_URI: str = "sip:9092@3.151.198.109"
+
+    # Asterisk SIP Trunk Selection (signalwire, voipstudio, bulkvs)
+    ASTERISK_SIP_TRUNK: str = "voipstudio"
+
+    # Telephony Backend Selection (true = SignalWire Cloud, false = Asterisk/VoIP Studio)
+    USE_SIGNALWIRE: str = "false"
+
+    # VoIP Studio Configuration
+    VOIPSTUDIO_USERNAME: str = "1398501"
+    VOIPSTUDIO_PASSWORD: str = ""  # Set in .env file
+    VOIPSTUDIO_SIP_SERVER: str = "sip.voipstudio.com"
+    VOIPSTUDIO_CALLER_ID: str = "+13056024475"
+    VOIPSTUDIO_API_URL: str = "https://l7api.com/v1.1/voipstudio"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",  # Ignore extra fields in .env file
+    )
 
     @field_validator(
         "SIGNALWIRE_PROJECT_ID",

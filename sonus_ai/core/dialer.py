@@ -41,10 +41,17 @@ DEFAULT_MAX_CALLS_PER_HOUR = 1
 CALLING_HOURS_START = dt_time(8, 0)  # 8:00 AM local
 CALLING_HOURS_END = dt_time(21, 0)  # 9:00 PM local
 
-# Telephony manager - SignalWire Cloud only (Asterisk removed)
-from core.signalwire_manager import get_signalwire_manager as get_telephony_manager
+# Telephony manager - supports both SignalWire Cloud and Asterisk/VoIP Studio
+import os
 
-USE_SIGNALWIRE = True  # Always use SignalWire - Asterisk has been removed
+# Check which telephony backend to use
+USE_SIGNALWIRE = os.getenv("USE_SIGNALWIRE", "false").lower() == "true"
+
+if USE_SIGNALWIRE:
+    from core.signalwire_manager import get_signalwire_manager as get_telephony_manager
+else:
+    # Use Asterisk AMI for VoIP Studio
+    from core.asterisk_ami import get_ami_client as get_telephony_manager
 
 # Placeholder imports - these modules will be implemented separately
 # from core.bot import Bot
