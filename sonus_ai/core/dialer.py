@@ -1065,15 +1065,16 @@ class PredictiveDialer:
     async def initialize(self):
         """Initialize dialer and dependencies"""
         try:
-            self.telephony_manager = get_telephony_manager()
-
-            # For Asterisk AMI, we need to connect; SignalWire uses REST (stateless)
-            if not self.use_signalwire:
-                if not self.telephony_manager.connected:
-                    log.warning("SIP Manager not connected, attempting connection...")
-                    await self.telephony_manager.connect()
-            else:
+            # Get telephony manager - async for Asterisk AMI, sync for SignalWire
+            if self.use_signalwire:
+                self.telephony_manager = get_telephony_manager()
                 log.info("Using SignalWire cloud telephony")
+            else:
+                # Asterisk AMI is async
+                self.telephony_manager = await get_telephony_manager()
+                if not self.telephony_manager.connected:
+                    log.warning("AMI not connected, attempting connection...")
+                    await self.telephony_manager.connect()
 
             # Recover leads from DB that were in 'dialing' status (crash recovery)
             await self._recover_leads_from_db()

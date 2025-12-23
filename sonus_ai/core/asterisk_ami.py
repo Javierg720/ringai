@@ -380,14 +380,35 @@ class AsteriskAMI(TelephonyProvider):
             banner = await self._reader.readline()
             logger.debug(f"AMI banner: {banner.decode().strip()}")
 
-            # Login
-            response = await self._send_action(
-                {
-                    "Action": "Login",
-                    "Username": self.config.username,
-                    "Secret": self.config.password,
-                }
+            # Send login action directly (can't use _send_action yet as _read_loop isn't started)
+            action_id = self._next_action_id()
+            login_msg = (
+                f"Action: Login\r\n"
+                f"ActionID: {action_id}\r\n"
+                f"Username: {self.config.username}\r\n"
+                f"Secret: {self.config.password}\r\n"
+                f"\r\n"
             )
+            self._writer.write(login_msg.encode())
+            await self._writer.drain()
+
+            # Read login response directly
+            response_text = ""
+            while True:
+                line = await asyncio.wait_for(
+                    self._reader.readline(), timeout=self.config.timeout
+                )
+                line_str = line.decode().strip()
+                if not line_str:  # Empty line = end of response
+                    break
+                response_text += line_str + "\n"
+
+            # Parse response
+            response = {}
+            for line in response_text.split("\n"):
+                if ": " in line:
+                    key, value = line.split(": ", 1)
+                    response[key] = value
 
             if response.get("Response") == "Success":
                 self._connected = True
@@ -846,9 +867,9 @@ async def get_ami_client() -> AsteriskAMI:
     global _ami_client
     if _ami_client is None:
         _ami_client = AsteriskAMI()
-        # Mark as connected since we use CLI instead of socket
-        _ami_client._connected = True
-        await _ami_client.connect()
+        connected = await _ami_client.connect()
+        if not connected:
+            logger.error("Failed to connect to Asterisk AMI")
     return _ami_client
 
 
