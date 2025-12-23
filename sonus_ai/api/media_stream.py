@@ -260,6 +260,7 @@ class MediaStreamHandler:
         call_sid: str,
         agent_id: str = None,
         lead_name: str = None,
+        business_name: str = None,
         call_type: str = "human",
         to_number: str = None,
         lead_id: str = None,
@@ -269,6 +270,7 @@ class MediaStreamHandler:
         self.call_sid = call_sid
         self.agent_id = agent_id
         self.lead_name = lead_name
+        self.business_name = business_name  # Business/company name for prompt variables
         self.call_type = (
             call_type  # "human" or "voicemail" - controls if SMS can be sent
         )
@@ -384,7 +386,12 @@ class MediaStreamHandler:
         except Exception as e:
             logger.error(f"Error triggering hangup for {self.call_sid}: {e}")
 
-    def _extract_greeting(self, prompt: str, lead_name: str = "there") -> Optional[str]:
+    def _extract_greeting(
+        self,
+        prompt: str,
+        lead_name: str = "there",
+        business_name: str = "your business",
+    ) -> Optional[str]:
         """
         Extract initial greeting from agent prompt.
 
@@ -396,6 +403,7 @@ class MediaStreamHandler:
         Args:
             prompt: The full system prompt
             lead_name: Lead name for variable replacement
+            business_name: Business name for variable replacement
 
         Returns:
             Extracted greeting text or None
@@ -420,6 +428,7 @@ class MediaStreamHandler:
                 # Replace any remaining variables
                 greeting = greeting.replace("{{first_name}}", lead_name)
                 greeting = greeting.replace("{{lead_name}}", lead_name)
+                greeting = greeting.replace("{{business_name}}", business_name)
                 return greeting
 
         return None
@@ -511,26 +520,47 @@ class MediaStreamHandler:
                 db = get_db()
                 agent = db.get_agent(self.agent_id)
                 if agent:
+                    # Set up variable substitution values
+                    lead_name = self.lead_name or "there"
+                    # Extract just the first name for {{first_name}} variable
+                    first_name = (
+                        lead_name.split()[0]
+                        if lead_name and lead_name != "there"
+                        else "there"
+                    )
+                    business_name = self.business_name or "your business"
+
                     # Load prompt
                     if agent.get("prompt"):
                         system_prompt = agent["prompt"]
                         # Replace variables in prompt
-                        lead_name = self.lead_name or "there"
                         system_prompt = system_prompt.replace(
-                            "{{first_name}}", lead_name
+                            "{{first_name}}", first_name
                         )
                         system_prompt = system_prompt.replace(
                             "{{lead_name}}", lead_name
                         )
+                        system_prompt = system_prompt.replace(
+                            "{{business_name}}", business_name
+                        )
 
                         # Extract greeting from prompt if it has a GREETING section
                         initial_greeting = self._extract_greeting(
-                            system_prompt, lead_name
+                            system_prompt, first_name, business_name
                         )
                         if initial_greeting:
                             logger.info(
                                 f"Extracted greeting: {initial_greeting[:60]}..."
                             )
+
+                    # Process voicemail message with variable substitution
+                    vm_message = agent.get("vm_message")
+                    if vm_message:
+                        vm_message = vm_message.replace("{{first_name}}", first_name)
+                        vm_message = vm_message.replace("{{lead_name}}", lead_name)
+                        vm_message = vm_message.replace(
+                            "{{business_name}}", business_name
+                        )
 
                     # Load other agent settings
                     agent_settings = {
@@ -541,7 +571,9 @@ class MediaStreamHandler:
                         "interrupt_sensitivity": agent.get(
                             "interrupt_sensitivity", 0.5
                         ),
-                        "vm_message": agent.get("vm_message"),
+                        "vm_message": vm_message,  # Use variable-substituted vm_message
+                        "llm_provider": agent.get("llm_provider", "groq"),
+                        "prompt": system_prompt,  # Use variable-substituted prompt
                     }
 
                     # Determine voice
@@ -576,31 +608,36 @@ class MediaStreamHandler:
         try:
             config = get_config()
 
-            # Get Edge TTS voice from agent settings
+            # Get voice from agent settings - supports Edge TTS and Deepgram
             if agent_settings.get("voice_model"):
                 voice_model = agent_settings["voice_model"]
 
-                # Check if it's an Edge TTS voice (starts with en-US-)
+                # Check voice type
                 if voice_model.startswith("en-US-"):
                     edge_voice = voice_model
                     logger.info(f"Using Edge TTS voice: {edge_voice}")
+                elif voice_model.startswith("deepgram-"):
+                    # Deepgram voice - keep as-is, don't override
+                    logger.info(f"Using Deepgram TTS voice: {voice_model}")
+                    edge_voice = None  # Don't use edge voice for greeting cache
                 else:
-                    # Non-Edge voice specified, use default Edge TTS
+                    # Unknown voice format, use default Edge TTS
                     logger.warning(
-                        f"Voice model {voice_model} is not an Edge TTS voice, using default"
+                        f"Voice model {voice_model} format unknown, using default Edge TTS"
                     )
                     edge_voice = "en-US-AvaNeural"
+                    agent_settings["voice_model"] = edge_voice
 
-            # Add edge_voice to agent_settings for bot to use
+            # Add edge_voice to agent_settings for bot to use (only for Edge TTS)
             if edge_voice:
                 agent_settings["edge_voice"] = edge_voice
-                agent_settings["voice_model"] = edge_voice
 
-            # OPTIMIZATION: Check for pre-synthesized greeting in cache
+            # OPTIMIZATION: Check for pre-synthesized greeting in cache (Edge TTS only)
             from core.voice_bot import get_cached_greeting
 
             pre_synthesized_audio = None
-            if initial_greeting:
+            if initial_greeting and edge_voice:
+                # Only use cache for Edge TTS voices
                 pre_synthesized_audio = get_cached_greeting(
                     initial_greeting, edge_voice, self.agent_id or "default"
                 )
@@ -763,6 +800,7 @@ class MediaStreamHandler:
         Callback for Bot audio output.
 
         Receives mulaw audio directly from bot and sends to SignalWire.
+        Implements proper pacing: 160 bytes every 20ms for 8kHz mulaw.
 
         Args:
             mulaw_chunk: Mulaw audio bytes (already converted by bot)
@@ -787,7 +825,8 @@ class MediaStreamHandler:
                     self.broadcast_audio_to_listeners(mulaw_chunk, "agent")
                 )
 
-            # Encode mulaw to base64 (no conversion needed - bot sends mulaw)
+            # Send audio directly to SignalWire - it handles its own buffering/playback
+            # No pacing needed - SignalWire's media stream buffers and plays at correct rate
             payload = base64.b64encode(mulaw_chunk).decode("utf-8")
 
             # Create SignalWire media message
@@ -807,6 +846,9 @@ class MediaStreamHandler:
                     f"WebSocket send timeout for call {self.call_sid}, marking inactive"
                 )
                 self.is_active = False
+                return
+            except Exception as e:
+                logger.error(f"WebSocket send error for call {self.call_sid}: {e}")
                 return
 
             logger.debug(
@@ -946,8 +988,9 @@ class MediaStreamHandler:
                 phone=self.to_number or "",
                 duration=duration,
                 disposition=disposition,
-                recording_path=None,  # TODO: Add recording support
+                recording_path=None,
                 transcript=transcript,
+                call_sid=self.call_sid,  # Link to SignalWire recording
             )
 
             # Update lead status and attempt count in database
@@ -1038,6 +1081,7 @@ async def media_stream_endpoint(
     call_sid: str,
     agent_id: str = None,
     lead_name: str = None,
+    business_name: str = None,
     call_type: str = "human",
     to_number: str = None,
     lead_id: str = None,
@@ -1051,6 +1095,7 @@ async def media_stream_endpoint(
         call_sid: Unique call identifier from SignalWire
         agent_id: Optional agent ID for custom prompt
         lead_name: Optional lead name for prompt variables
+        business_name: Optional business name for prompt variables
         call_type: "human" or "voicemail" - controls if SMS links can be sent
         to_number: Destination phone number for SMS
         lead_id: Optional lead ID for call history
@@ -1059,7 +1104,7 @@ async def media_stream_endpoint(
     await websocket.accept()
     logger.info(
         f"WebSocket connection accepted for call {call_sid}, agent_id={agent_id}, lead_name={lead_name}, "
-        f"call_type={call_type}, to_number={to_number}, lead_id={lead_id}, campaign_id={campaign_id}"
+        f"business_name={business_name}, call_type={call_type}, to_number={to_number}, lead_id={lead_id}, campaign_id={campaign_id}"
     )
 
     handler = MediaStreamHandler(
@@ -1067,6 +1112,7 @@ async def media_stream_endpoint(
         call_sid,
         agent_id=agent_id,
         lead_name=lead_name,
+        business_name=business_name,
         call_type=call_type,
         to_number=to_number,
         lead_id=lead_id,

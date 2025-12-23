@@ -78,12 +78,20 @@ def get_active_calls_from_api() -> List[Dict[str, Any]]:
 
 def get_live_calls_from_signalwire() -> List[Dict[str, Any]]:
     """Get live calls directly from SignalWire API (fallback method)."""
+    import asyncio
+
     calls = []
     try:
         from core.signalwire_manager import get_signalwire_manager
 
         manager = get_signalwire_manager()
-        call_sids = manager.list_active_calls()
+        # list_active_calls is async, need to run it properly
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        call_sids = loop.run_until_complete(manager.list_active_calls())
 
         for sid in call_sids:
             try:
@@ -176,7 +184,13 @@ for call in api_calls:
     else:
         calls_dict[sid] = call
 
-calls = list(calls_dict.values())
+# Filter to only show connected calls (in-progress), not ringing/queued
+calls = [
+    c
+    for c in calls_dict.values()
+    if c.get("status") in ("in-progress", "in_progress")
+    and c.get("status") not in ("ringing", "queued", "initiated")
+]
 
 # Stats row
 st.markdown("### Overview")

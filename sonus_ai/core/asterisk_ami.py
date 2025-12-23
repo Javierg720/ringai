@@ -10,10 +10,180 @@ Provides call control via Asterisk:
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.telephony_base import (
+    TelephonyProvider,
+    CallInfo,
+    DialResult,
+    HangupResult,
+)
 
 logger = logging.getLogger(__name__)
+
+# ========== Input Validation Constants ==========
+PHONE_MIN_DIGITS = 10
+PHONE_MAX_DIGITS = 15
+# Characters that could be used for command injection
+DANGEROUS_CHARS = set(";|&$`\\\"'<>{}[]!#*?~\n\r\t")
+# E.164 format regex
+E164_PATTERN = re.compile(r"^\+[1-9]\d{0,14}$")
+# US 10-digit pattern
+US_PHONE_PATTERN = re.compile(r"^\d{10}$")
+
+
+class InputValidationError(ValueError):
+    """Raised when input validation fails."""
+    pass
+
+
+def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
+    """
+    Validate and normalize a phone number for Asterisk CLI.
+    
+    Args:
+        phone: Raw phone number string
+        
+    Returns:
+        Tuple of (is_valid, normalized_number, error_message)
+    """
+    if not phone:
+        return False, "", "Phone number cannot be empty"
+    
+    if not isinstance(phone, str):
+        return False, "", f"Phone number must be a string, got {type(phone).__name__}"
+    
+    # Check for dangerous characters (command injection prevention)
+    dangerous_found = DANGEROUS_CHARS.intersection(set(phone))
+    if dangerous_found:
+        return False, "", f"Phone number contains invalid characters: {dangerous_found}"
+    
+    # Remove all non-digit characters for normalization
+    normalized = re.sub(r"\D", "", phone)
+    
+    # Handle US numbers with country code
+    if len(normalized) == 11 and normalized.startswith("1"):
+        normalized = normalized[1:]
+    
+    # Validate length
+    if len(normalized) < PHONE_MIN_DIGITS:
+        return False, "", f"Phone number too short: {len(normalized)} digits (minimum {PHONE_MIN_DIGITS})"
+    
+    if len(normalized) > PHONE_MAX_DIGITS:
+        return False, "", f"Phone number too long: {len(normalized)} digits (maximum {PHONE_MAX_DIGITS})"
+    
+    return True, normalized, "OK"
+
+
+def validate_caller_id(caller_id: str) -> Tuple[bool, str]:
+    """
+    Validate caller ID format for Asterisk.
+    
+    Args:
+        caller_id: Caller ID string
+        
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not caller_id:
+        return True, "OK"
+    
+    if not isinstance(caller_id, str):
+        return False, f"Caller ID must be a string, got {type(caller_id).__name__}"
+    
+    # Check for dangerous characters
+    dangerous_found = DANGEROUS_CHARS.intersection(set(caller_id))
+    if dangerous_found:
+        return False, f"Caller ID contains invalid characters: {dangerous_found}"
+    
+    # E.164 format
+    if E164_PATTERN.match(caller_id):
+        return True, "OK"
+    
+    # US 10-digit
+    if US_PHONE_PATTERN.match(caller_id):
+        return True, "OK"
+    
+    # US 11-digit with country code
+    if re.match(r"^1\d{10}$", caller_id):
+        return True, "OK"
+    
+    # Allow simple alphanumeric for internal names
+    if re.match(r"^[a-zA-Z0-9_-]+$", caller_id) and len(caller_id) <= 32:
+        return True, "OK"
+    
+    return False, f"Invalid caller_id format: '{caller_id}'"
+
+
+def sanitize_for_cli(value: str) -> str:
+    """
+    Sanitize a string value before passing to Asterisk CLI.
+    
+    Args:
+        value: Raw string value
+        
+    Returns:
+        Sanitized string safe for CLI
+        
+    Raises:
+        InputValidationError: If value contains dangerous patterns
+    """
+    if not value:
+        return ""
+    
+    if not isinstance(value, str):
+        raise InputValidationError(f"Value must be a string, got {type(value).__name__}")
+    
+    # Check for command injection patterns
+    injection_patterns = ["$(", "`", "&&", "||", ";", "|", ">", "<", "\n", "\r", "\\", "'", '"']
+    for pattern in injection_patterns:
+        if pattern in value:
+            raise InputValidationError(f"Value contains dangerous pattern: '{pattern}'")
+    
+    # Only allow safe characters
+    sanitized = "".join(c for c in value if c.isalnum() or c in "-_.")
+    
+    # Limit length
+    if len(sanitized) > 64:
+        sanitized = sanitized[:64]
+    
+    return sanitized
+
+
+def validate_extension(extension: str) -> Tuple[bool, str]:
+    """Validate Asterisk extension format."""
+    if not extension:
+        return False, "Extension cannot be empty"
+    
+    if not isinstance(extension, str):
+        return False, f"Extension must be a string, got {type(extension).__name__}"
+    
+    if not re.match(r"^[a-zA-Z0-9_-]+$", extension):
+        return False, f"Invalid extension format: '{extension}'"
+    
+    if len(extension) > 32:
+        return False, f"Extension too long: {len(extension)} chars (maximum 32)"
+    
+    return True, "OK"
+
+
+def validate_context(context: str) -> Tuple[bool, str]:
+    """Validate Asterisk context format."""
+    if not context:
+        return False, "Context cannot be empty"
+    
+    if not isinstance(context, str):
+        return False, f"Context must be a string, got {type(context).__name__}"
+    
+    if not re.match(r"^[a-zA-Z0-9_-]+$", context):
+        return False, f"Invalid context format: '{context}'"
+    
+    if len(context) > 64:
+        return False, f"Context too long: {len(context)} chars (maximum 64)"
+    
+    return True, "OK"
 
 
 @dataclass
@@ -27,7 +197,7 @@ class AMIConfig:
     timeout: float = 10.0
 
 
-class AsteriskAMI:
+class AsteriskAMI(TelephonyProvider):
     """
     Async Asterisk Manager Interface client.
 
@@ -35,6 +205,8 @@ class AsteriskAMI:
     - Originate calls via SIP trunk
     - Route calls to AudioSocket bot extensions
     - Monitor and manage call state
+
+    Inherits from TelephonyProvider for unified telephony abstraction.
     """
 
     def __init__(self, config: Optional[AMIConfig] = None):
@@ -47,9 +219,16 @@ class AsteriskAMI:
         self._pending_responses: Dict[str, asyncio.Future] = {}
         self._event_handlers: Dict[str, Callable] = {}
         self._read_task: Optional[asyncio.Task] = None
+        self._active_channels: Dict[str, Dict[str, Any]] = {}
 
     @property
-    def is_connected(self) -> bool:
+    def provider_name(self) -> str:
+        """Return the name of this telephony provider."""
+        return "asterisk"
+
+    @property
+    def connected(self) -> bool:
+        """Legacy property for backward compatibility."""
         return self._connected
 
     async def connect(self) -> bool:
@@ -228,7 +407,7 @@ class AsteriskAMI:
         timeout: int = 30000,
     ) -> Dict:
         """
-        Originate an outbound call.
+        Originate an outbound call with input validation.
 
         Args:
             destination: Phone number to call (e.g., "15551234567")
@@ -239,21 +418,50 @@ class AsteriskAMI:
             timeout: Dial timeout in milliseconds
 
         Returns:
-            AMI response
+            AMI response with "Response" key ("Success" or "Error")
         """
         import os
         import subprocess
 
-        trunk = os.getenv("ASTERISK_SIP_TRUNK", "voipstudio")
+        # Validate destination phone number
+        is_valid, clean_dest, error_msg = validate_phone_number(destination)
+        if not is_valid:
+            logger.error(f"Invalid destination phone: {error_msg}")
+            return {"Response": "Error", "Message": f"Invalid destination: {error_msg}"}
 
-        # Clean the destination number
-        clean_dest = destination.replace("+", "").replace("-", "").replace(" ", "")
+        # Validate caller_id
+        valid, reason = validate_caller_id(caller_id)
+        if not valid:
+            logger.error(f"Invalid caller_id: {reason}")
+            return {"Response": "Error", "Message": f"Invalid caller_id: {reason}"}
+
+        # Validate extension
+        valid, reason = validate_extension(extension)
+        if not valid:
+            logger.error(f"Invalid extension: {reason}")
+            return {"Response": "Error", "Message": f"Invalid extension: {reason}"}
+
+        # Validate context
+        valid, reason = validate_context(context)
+        if not valid:
+            logger.error(f"Invalid context: {reason}")
+            return {"Response": "Error", "Message": f"Invalid context: {reason}"}
+
+        trunk = os.getenv("ASTERISK_SIP_TRUNK", "voipstudio")
+        
+        # Sanitize trunk name (from env var, but still validate)
+        try:
+            trunk = sanitize_for_cli(trunk)
+        except InputValidationError as e:
+            logger.error(f"Invalid trunk name: {e}")
+            return {"Response": "Error", "Message": f"Invalid trunk configuration: {e}"}
 
         logger.info(
             f"Originating call to {clean_dest} via {trunk} extension {extension}"
         )
 
-        # Use CLI command which is more reliable
+        # Build CLI command with validated/sanitized inputs
+        # All inputs have been validated above - safe to use in command
         cmd = f"channel originate PJSIP/{clean_dest}@{trunk} extension {extension}@{context}"
 
         try:
@@ -291,7 +499,7 @@ class AsteriskAMI:
         priority: int = 1,
     ) -> Dict:
         """
-        Redirect an existing call to a different extension.
+        Redirect an existing call to a different extension with validation.
 
         Args:
             channel: Channel name (e.g., "PJSIP/signalwire-00000001")
@@ -302,6 +510,32 @@ class AsteriskAMI:
         Returns:
             AMI response
         """
+        # Validate channel name (basic sanitization)
+        if not channel or not isinstance(channel, str):
+            return {"Response": "Error", "Message": "Invalid channel name"}
+        
+        # Check for command injection in channel name
+        dangerous_found = DANGEROUS_CHARS.intersection(set(channel))
+        if dangerous_found:
+            logger.error(f"Channel name contains dangerous characters: {dangerous_found}")
+            return {"Response": "Error", "Message": "Invalid channel name"}
+        
+        # Validate extension
+        valid, reason = validate_extension(extension)
+        if not valid:
+            logger.error(f"Invalid extension: {reason}")
+            return {"Response": "Error", "Message": f"Invalid extension: {reason}"}
+        
+        # Validate context
+        valid, reason = validate_context(context)
+        if not valid:
+            logger.error(f"Invalid context: {reason}")
+            return {"Response": "Error", "Message": f"Invalid context: {reason}"}
+        
+        # Validate priority
+        if not isinstance(priority, int) or priority < 1 or priority > 1000:
+            return {"Response": "Error", "Message": "Invalid priority (must be 1-1000)"}
+
         action = {
             "Action": "Redirect",
             "Channel": channel,
@@ -313,9 +547,9 @@ class AsteriskAMI:
         logger.info(f"Redirecting channel {channel} to {context}/{extension}")
         return await self._send_action(action)
 
-    async def hangup(self, channel: str, cause: int = 16) -> Dict:
+    async def hangup_channel(self, channel: str, cause: int = 16) -> Dict:
         """
-        Hangup a call.
+        Hangup a call by channel name with validation.
 
         Args:
             channel: Channel name
@@ -324,6 +558,20 @@ class AsteriskAMI:
         Returns:
             AMI response
         """
+        # Validate channel name
+        if not channel or not isinstance(channel, str):
+            return {"Response": "Error", "Message": "Invalid channel name"}
+        
+        # Check for command injection in channel name
+        dangerous_found = DANGEROUS_CHARS.intersection(set(channel))
+        if dangerous_found:
+            logger.error(f"Channel name contains dangerous characters: {dangerous_found}")
+            return {"Response": "Error", "Message": "Invalid channel name"}
+        
+        # Validate cause code
+        if not isinstance(cause, int) or cause < 0 or cause > 127:
+            return {"Response": "Error", "Message": "Invalid cause code (must be 0-127)"}
+
         action = {
             "Action": "Hangup",
             "Channel": channel,
@@ -344,6 +592,115 @@ class AsteriskAMI:
             return response.get("Response") == "Success"
         except Exception:
             return False
+
+    # =========================================================================
+    # TelephonyProvider Abstract Method Implementations
+    # =========================================================================
+
+    async def dial(
+        self,
+        destination: str,
+        caller_id: Optional[str] = None,
+        timeout_ms: int = 60000,
+        variables: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> DialResult:
+        """
+        Originate an outbound call via Asterisk.
+
+        Args:
+            destination: Phone number to call
+            caller_id: Caller ID to display
+            timeout_ms: Dial timeout in milliseconds
+            variables: Custom variables to pass
+            **kwargs: Additional options (extension, context)
+
+        Returns:
+            DialResult with call information
+        """
+        extension = kwargs.get("extension", "9092")
+        context = kwargs.get("context", "audiosocket-dial")
+
+        response = await self.originate_call(
+            destination=destination,
+            caller_id=caller_id or "sonus",
+            extension=extension,
+            context=context,
+            variables=variables,
+            timeout=timeout_ms,
+        )
+
+        success = response.get("Response") == "Success"
+        return DialResult(
+            success=success,
+            call_id=None,  # Asterisk doesn't return channel ID on originate
+            status="queued" if success else "failed",
+            message=response.get("Message"),
+            raw_response=response,
+        )
+
+    async def hangup(self, call_id: str, **kwargs) -> HangupResult:
+        """
+        Hangup an active call.
+
+        Args:
+            call_id: Channel name for Asterisk
+            **kwargs: Additional options (cause code)
+
+        Returns:
+            HangupResult indicating success/failure
+        """
+        cause = kwargs.get("cause", 16)
+        response = await self.hangup_channel(call_id, cause=cause)
+
+        success = response.get("Response") == "Success"
+        return HangupResult(
+            success=success,
+            call_id=call_id,
+            message=response.get("Message"),
+        )
+
+    async def is_connected(self) -> bool:
+        """
+        Check if connected to Asterisk AMI.
+
+        Returns:
+            True if connected
+        """
+        if not self._connected:
+            return False
+        # Verify with a ping
+        return await self.ping()
+
+    async def get_active_calls(self) -> List[CallInfo]:
+        """
+        Get list of all active calls/channels.
+
+        Returns:
+            List of CallInfo objects for active channels
+        """
+        calls: List[CallInfo] = []
+        try:
+            response = await self.get_channels()
+            # Parse channel list from response
+            # Note: CoreShowChannels returns multiple events, this is simplified
+            if response.get("Response") == "Success":
+                # Active channels would be tracked via events in a full implementation
+                for channel_id, channel_data in self._active_channels.items():
+                    calls.append(
+                        CallInfo(
+                            call_id=channel_id,
+                            status=channel_data.get("state", "unknown"),
+                            from_number=channel_data.get("caller_id"),
+                            to_number=channel_data.get("destination"),
+                            direction=channel_data.get("direction", "outbound"),
+                            provider="asterisk",
+                            raw_data=channel_data,
+                        )
+                    )
+        except Exception as e:
+            logger.error(f"Error getting active calls: {e}")
+        return calls
 
 
 # Global singleton

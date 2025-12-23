@@ -11,10 +11,11 @@ import os
 import uuid
 import uvicorn
 import logging
+import httpx
 from contextlib import asynccontextmanager
 from typing import Optional, Set
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.websockets import WebSocketState
@@ -28,6 +29,7 @@ from api.middleware import (
     RateLimitMiddleware,
     RequestTimingMiddleware,
 )
+from api.metrics import router as metrics_router, init_metrics
 from utils.config import get_config
 
 # Configure logging
@@ -42,6 +44,102 @@ SHUTDOWN_POLL_INTERVAL = 1  # Seconds between active call checks
 
 # Server state for graceful shutdown
 _accepting_new_calls = True
+
+# Global HTTP client with connection pooling
+_http_client: Optional[httpx.AsyncClient] = None
+_http_client_lock = asyncio.Lock()
+
+# Connection pool configuration
+HTTP_POOL_MAX_CONNECTIONS = 100
+HTTP_POOL_MAX_KEEPALIVE = 20
+HTTP_CONNECT_TIMEOUT = 5.0  # seconds
+HTTP_READ_TIMEOUT = 30.0  # seconds
+
+
+async def get_http_client() -> httpx.AsyncClient:
+    """
+    Get or create the global HTTP client with connection pooling.
+
+    Returns a shared httpx.AsyncClient configured with:
+    - Connection pooling (max 100 connections)
+    - Timeout configuration (connect=5s, read=30s)
+    - Keep-alive connections for reuse
+    """
+    global _http_client
+
+    if _http_client is None:
+        async with _http_client_lock:
+            # Double-check after acquiring lock
+            if _http_client is None:
+                _http_client = httpx.AsyncClient(
+                    limits=httpx.Limits(
+                        max_connections=HTTP_POOL_MAX_CONNECTIONS,
+                        max_keepalive_connections=HTTP_POOL_MAX_KEEPALIVE,
+                    ),
+                    timeout=httpx.Timeout(
+                        connect=HTTP_CONNECT_TIMEOUT,
+                        read=HTTP_READ_TIMEOUT,
+                        write=HTTP_READ_TIMEOUT,
+                        pool=HTTP_CONNECT_TIMEOUT,
+                    ),
+                    http2=True,  # Enable HTTP/2 for better performance
+                )
+                log.info(
+                    f"Created global HTTP client with pool: "
+                    f"max_connections={HTTP_POOL_MAX_CONNECTIONS}, "
+                    f"connect_timeout={HTTP_CONNECT_TIMEOUT}s, "
+                    f"read_timeout={HTTP_READ_TIMEOUT}s"
+                )
+
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """Close the global HTTP client and release all connections."""
+    global _http_client
+
+    if _http_client is not None:
+        async with _http_client_lock:
+            if _http_client is not None:
+                await _http_client.aclose()
+                log.info("Closed global HTTP client")
+                _http_client = None
+
+
+def get_http_client_stats() -> dict:
+    """
+    Get connection pool statistics for the global HTTP client.
+
+    Returns stats about pool usage, active connections, etc.
+    """
+    if _http_client is None:
+        return {"initialized": False, "message": "HTTP client not initialized"}
+
+    stats = {
+        "initialized": True,
+        "config": {
+            "max_connections": HTTP_POOL_MAX_CONNECTIONS,
+            "max_keepalive": HTTP_POOL_MAX_KEEPALIVE,
+            "connect_timeout_s": HTTP_CONNECT_TIMEOUT,
+            "read_timeout_s": HTTP_READ_TIMEOUT,
+            "http2_enabled": True,
+        },
+    }
+
+    # Try to get detailed pool stats if available
+    try:
+        transport = getattr(_http_client, "_transport", None)
+        if transport is not None:
+            pool = getattr(transport, "_pool", None)
+            if pool is not None:
+                connections = getattr(pool, "_connections", [])
+                stats["pool"] = {
+                    "active_connections": len(connections),
+                }
+    except Exception as e:
+        stats["pool"] = {"error": str(e)}
+
+    return stats
 
 
 def is_accepting_new_calls() -> bool:
@@ -69,6 +167,10 @@ async def lifespan(app: FastAPI):
 
     _accepting_new_calls = True
 
+    # Initialize Prometheus metrics
+    init_metrics()
+    log.info("Prometheus metrics initialized")
+
     # Start periodic cleanup task for expired calls
     from api.media_stream import start_periodic_cleanup
 
@@ -89,6 +191,13 @@ async def lifespan(app: FastAPI):
         log.info("Connection pre-warming complete - ready for low-latency calls")
     except Exception as e:
         log.warning(f"Pre-warming failed (non-critical): {e}")
+
+    # Initialize global HTTP client with connection pooling
+    try:
+        await get_http_client()
+        log.info("Global HTTP client with connection pooling initialized")
+    except Exception as e:
+        log.warning(f"HTTP client initialization failed (non-critical): {e}")
 
     yield  # Server is running
 
@@ -148,6 +257,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.error(f"Error shutting down event broadcaster: {e}")
 
+    # Step 5: Close global HTTP client
+    try:
+        await close_http_client()
+        log.info("HTTP client connection pool closed")
+    except Exception as e:
+        log.error(f"Error closing HTTP client: {e}")
+
     log.info("Graceful shutdown complete")
     log.info("=" * 50)
 
@@ -189,6 +305,7 @@ app.add_middleware(APIKeyMiddleware, api_key=get_config().API_SECRET_KEY)
 app.include_router(voice_router, prefix="/voice", tags=["voice"])
 app.include_router(media_router, prefix="/media", tags=["media"])
 app.include_router(browser_test_router, prefix="/media", tags=["browser-test"])
+app.include_router(metrics_router, tags=["metrics"])  # /metrics endpoint
 
 
 @app.get("/")
@@ -273,6 +390,7 @@ async def health():
             "threads": process.num_threads(),
             "open_files": len(process.open_files()),
         },
+        "http_pool": get_http_client_stats(),
     }
 
 
@@ -707,6 +825,739 @@ async def get_active_calls():
         log.warning(f"Error getting dialer active calls: {e}")
 
     return {"calls": result, "count": len(result)}
+
+
+# =============================================================================
+# RECORDING PROXY ENDPOINT
+# =============================================================================
+
+
+@app.get("/recordings/{recording_sid}")
+async def get_recording(recording_sid: str):
+    """
+    Proxy endpoint to fetch SignalWire recordings with authentication.
+
+    This allows the UI to play recordings without exposing SignalWire credentials.
+    Uses the global HTTP client with connection pooling for efficient resource usage.
+    """
+    from fastapi.responses import StreamingResponse
+
+    config = get_config()
+
+    # Build the SignalWire recording URL
+    recording_url = (
+        f"https://{config.SIGNALWIRE_SPACE}.signalwire.com/api/laml/2010-04-01/"
+        f"Accounts/{config.SIGNALWIRE_PROJECT_ID}/Recordings/{recording_sid}.mp3"
+    )
+
+    try:
+        # Use the global pooled HTTP client instead of creating a new one
+        client = await get_http_client()
+        response = await client.get(
+            recording_url,
+            auth=(config.SIGNALWIRE_PROJECT_ID, config.SIGNALWIRE_TOKEN),
+            follow_redirects=True,
+        )
+
+        if response.status_code == 200:
+            return StreamingResponse(
+                iter([response.content]),
+                media_type="audio/mpeg",
+                headers={
+                    "Content-Disposition": f"inline; filename={recording_sid}.mp3"
+                },
+            )
+        else:
+            return JSONResponse(
+                status_code=response.status_code,
+                content={"error": f"Failed to fetch recording: {response.status_code}"},
+            )
+    except Exception as e:
+        log.error(f"Error fetching recording {recording_sid}: {e}")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# =============================================================================
+# CAMPAIGN MANAGEMENT ENDPOINTS
+# =============================================================================
+
+
+@app.post("/dialer/campaigns/{campaign_id}/start")
+async def start_campaign(campaign_id: int):
+    """
+    Start a campaign - loads from database and starts dialing.
+
+    This endpoint:
+    1. Loads campaign config from database
+    2. Creates campaign in dialer if not exists
+    3. Loads pending leads into the queue
+    4. Starts the dialing loop
+    """
+    from core.dialer import get_dialer, init_dialer
+    from utils.storage import get_db
+
+    db = get_db()
+
+    # Get campaign from database
+    campaign = db.get_campaign(campaign_id)
+    if not campaign:
+        return JSONResponse(
+            status_code=404, content={"error": f"Campaign {campaign_id} not found"}
+        )
+
+    # Get or initialize dialer
+    dialer = get_dialer()
+    if dialer.dialer_task is None:
+        await dialer.initialize()
+
+    campaign_id_str = str(campaign_id)
+
+    # Create campaign in dialer if not exists
+    if campaign_id_str not in dialer.campaigns:
+        await dialer.create_campaign(
+            campaign_id=campaign_id_str,
+            name=campaign.get("name", f"Campaign {campaign_id}"),
+            agent_id=campaign.get("agent_id"),
+            caller_id=campaign.get("caller_id", ""),
+        )
+
+    # Load leads from database
+    leads = db.get_all_leads(campaign_id=campaign_id)
+    pending_leads = [l for l in leads if l.get("status") in ("pending", "new")]
+
+    if pending_leads:
+        lead_dicts = [
+            {
+                "phone_number": l.get("phone"),
+                "name": l.get("firstname")
+                or l.get("name", ""),  # Use firstname column, fallback to name
+                "lead_id": l.get("id"),
+                "metadata": {
+                    "business_name": l.get(
+                        "company", ""
+                    ),  # Pass company as business_name
+                    "email": l.get("email", ""),
+                    "city": l.get("city", ""),
+                    "state": l.get("state", ""),
+                },
+            }
+            for l in pending_leads
+        ]
+        added = await dialer.add_leads(campaign_id_str, lead_dicts)
+        log.info(f"Loaded {added} leads for campaign {campaign_id}")
+
+    # Create bots for the campaign if none exist
+    # Use max_bots setting to determine how many bots to create
+    bots_for_campaign = [
+        b for b in dialer.bots.values() if b.campaign_id == campaign_id_str
+    ]
+    if not bots_for_campaign:
+        # Create bots up to max_bots limit assigned to this campaign
+        num_bots_to_create = min(dialer.max_bots, 20)  # Cap at 20 per campaign
+        log.info(f"Creating {num_bots_to_create} bots for campaign {campaign_id}")
+        for _ in range(num_bots_to_create):
+            try:
+                bot_id = await dialer.add_bot()
+                # Assign bot to campaign
+                dialer.bots[bot_id].campaign_id = campaign_id_str
+            except ValueError as e:
+                log.warning(f"Could not create more bots: {e}")
+                break
+
+    # Start the campaign
+    success = await dialer.start_campaign(campaign_id_str)
+
+    if success:
+        # Update database status
+        db.update_campaign(campaign_id, status="running")
+        return {
+            "success": True,
+            "message": f"Campaign {campaign_id} started",
+            "leads_loaded": len(pending_leads),
+        }
+    else:
+        return JSONResponse(
+            status_code=500,
+            content={"error": f"Failed to start campaign {campaign_id}"},
+        )
+
+
+@app.post("/dialer/campaigns/{campaign_id}/pause")
+async def pause_campaign(campaign_id: int):
+    """Pause a running campaign."""
+    from core.dialer import get_dialer
+    from utils.storage import get_db
+
+    dialer = get_dialer()
+    campaign_id_str = str(campaign_id)
+
+    success = await dialer.pause_campaign(campaign_id_str)
+
+    if success:
+        db = get_db()
+        db.update_campaign(campaign_id, status="paused")
+        return {"success": True, "message": f"Campaign {campaign_id} paused"}
+    else:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"Campaign {campaign_id} not running or not found"},
+        )
+
+
+@app.post("/dialer/campaigns/{campaign_id}/stop")
+async def stop_campaign(campaign_id: int):
+    """Stop a campaign completely."""
+    from core.dialer import get_dialer
+    from utils.storage import get_db
+
+    dialer = get_dialer()
+    campaign_id_str = str(campaign_id)
+
+    success = await dialer.stop_campaign(campaign_id_str)
+
+    if success:
+        db = get_db()
+        db.update_campaign(campaign_id, status="stopped")
+        return {"success": True, "message": f"Campaign {campaign_id} stopped"}
+    else:
+        # Update DB anyway
+        db = get_db()
+        db.update_campaign(campaign_id, status="stopped")
+        return {
+            "success": True,
+            "message": f"Campaign {campaign_id} stopped (was not in dialer)",
+        }
+
+
+@app.get("/dialer/status")
+async def get_dialer_status():
+    """Get dialer status including campaigns and bots."""
+    from core.dialer import get_dialer
+
+    dialer = get_dialer()
+
+    campaigns_info = {}
+    for cid, campaign in dialer.campaigns.items():
+        campaigns_info[cid] = {
+            "name": campaign.name,
+            "state": campaign.state.value
+            if hasattr(campaign.state, "value")
+            else str(campaign.state),
+            "agent_id": campaign.agent_id,
+            "leads_in_queue": len(dialer.lead_queues.get(cid, [])),
+            "concurrency": dialer.campaign_concurrency.get(cid, 0),
+            "max_concurrent": campaign.max_concurrent_calls,
+        }
+
+    return {
+        "initialized": dialer.dialer_task is not None,
+        "max_bots": dialer.max_bots,
+        "active_bots": len(dialer.bots),
+        "campaigns": campaigns_info,
+        "leads_in_progress": len(dialer.leads_in_progress),
+    }
+
+    return {
+        "initialized": dialer._initialized,
+        "max_bots": dialer.max_bots,
+        "active_bots": len(dialer.bots),
+        "campaigns": campaigns_info,
+        "leads_in_progress": len(dialer.leads_in_progress),
+    }
+
+
+@app.post("/dialer/settings")
+async def update_dialer_settings(max_bots: int = None, ratio: float = None):
+    """Update dialer settings like max concurrent bots."""
+    from core.dialer import get_dialer
+
+    dialer = get_dialer()
+
+    updated = {}
+    if max_bots is not None:
+        dialer.max_bots = min(max(max_bots, 1), 200)  # Clamp between 1-200
+        updated["max_bots"] = dialer.max_bots
+
+    if ratio is not None:
+        dialer.ratio = max(ratio, 1.0)
+        updated["ratio"] = dialer.ratio
+
+    return {"success": True, "updated": updated}
+
+
+@app.get("/dialer/settings")
+async def get_dialer_settings():
+    """Get current dialer settings."""
+    from core.dialer import get_dialer
+
+    dialer = get_dialer()
+
+    return {
+        "max_bots": dialer.max_bots,
+        "min_bots": dialer.min_bots,
+        "ratio": dialer.ratio,
+        "initialized": dialer.dialer_task is not None,
+    }
+
+
+# =============================================================================
+# AVR BOT INTEGRATION ENDPOINTS
+# =============================================================================
+
+
+@app.get("/avr/config/{call_id}")
+async def get_avr_config(call_id: str):
+    """
+    Get agent configuration for an AVR call.
+
+    This endpoint is called by AVR provider services (LLM, TTS) to fetch
+    per-call agent configuration like system prompt, voice settings, etc.
+
+    Args:
+        call_id: The unique call identifier (from AudioSocket UUID)
+
+    Returns:
+        Agent configuration including systemPrompt, voice settings, etc.
+    """
+    from core.avr_config_store import get_call_config
+
+    config = await get_call_config(call_id)
+
+    if config:
+        return {
+            "call_id": call_id,
+            "found": True,
+            "agent_id": config.agent_id,
+            "agent_name": config.agent_name,
+            "systemPrompt": config.system_prompt,
+            "voice": config.voice_model,
+            "rate": config.voice_rate,
+            "pitch": config.voice_pitch,
+            "temperature": config.temperature,
+            "llm_model": config.llm_model,
+            "llm_provider": config.llm_provider,
+            "initial_greeting": config.initial_greeting,
+            "variables": config.variables,
+        }
+
+    # Check webphone bot settings (set via /api/avr/bot endpoint)
+    for ext, settings in _webphone_bot_settings.items():
+        return {
+            "call_id": call_id,
+            "found": True,
+            "agent_name": f"Webphone Bot {ext}",
+            "systemPrompt": settings.get(
+                "system_prompt", "You are a helpful AI assistant."
+            ),
+            "voice": settings.get("voice", "aura-asteria-en"),
+            "rate": "+10%",
+            "pitch": "+0Hz",
+            "temperature": settings.get("temperature", 0.7),
+        }
+
+    # Return default config if not found
+    return {
+        "call_id": call_id,
+        "found": False,
+        "systemPrompt": "You are Ava, a friendly AI voice assistant. Be helpful, concise, and conversational.",
+        "voice": "en-US-AvaMultilingualNeural",
+        "rate": "+10%",
+        "pitch": "+0Hz",
+        "temperature": 0.7,
+    }
+
+
+@app.get("/avr/pool/stats")
+async def get_avr_pool_stats():
+    """Get AVR bot pool statistics."""
+    from core.avr_pool import get_avr_pool
+
+    pool = get_avr_pool()
+    return await pool.get_stats()
+
+
+@app.post("/avr/call/originate")
+async def originate_avr_call(
+    destination: str,
+    caller_id: str,
+    agent_id: Optional[int] = None,
+    lead_name: Optional[str] = None,
+    business_name: Optional[str] = None,
+):
+    """
+    Originate an outbound call through Asterisk to an AVR bot.
+
+    This allocates an AVR bot, stores the agent config, and originates
+    the call through Asterisk's SIP trunk.
+
+    Args:
+        destination: Phone number to call (e.g., "15551234567")
+        caller_id: Caller ID to display
+        agent_id: Optional agent ID to load configuration from
+        lead_name: Optional lead name for prompt variables
+        business_name: Optional business name for prompt variables
+
+    Returns:
+        Call origination result with allocated bot port
+    """
+    from core.avr_pool import get_avr_pool
+    from core.avr_config_store import store_call_config, AgentConfig
+    from core.asterisk_ami import get_ami_client
+    from utils.storage import get_db
+    import uuid as uuid_lib
+
+    # Generate unique call ID
+    call_id = str(uuid_lib.uuid4())
+
+    # Allocate an AVR bot
+    pool = get_avr_pool()
+    allocation = await pool.allocate(
+        call_id=call_id,
+        agent_id=agent_id,
+        metadata={"destination": destination, "caller_id": caller_id},
+    )
+
+    if not allocation:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "No AVR bots available",
+                "pool_stats": await pool.get_stats(),
+            },
+        )
+
+    # Load agent configuration if agent_id provided
+    system_prompt = "You are a helpful AI assistant. Be concise and friendly."
+    voice_model = "en-US-AvaMultilingualNeural"
+    temperature = 0.7
+    initial_greeting = None
+    agent_name = "Default Agent"
+
+    if agent_id:
+        try:
+            db = get_db()
+            agent = db.get_agent(agent_id)
+            if agent:
+                agent_name = agent.get("name", f"Agent {agent_id}")
+                system_prompt = agent.get("prompt", system_prompt)
+                voice_model = agent.get("voice_model", voice_model)
+                temperature = agent.get("temperature", temperature)
+
+                # Variable substitution
+                first_name = lead_name.split()[0] if lead_name else "there"
+                system_prompt = system_prompt.replace("{{first_name}}", first_name)
+                system_prompt = system_prompt.replace(
+                    "{{lead_name}}", lead_name or "there"
+                )
+                system_prompt = system_prompt.replace(
+                    "{{business_name}}", business_name or "your business"
+                )
+
+                # Extract greeting if present
+                import re
+
+                greeting_match = re.search(
+                    r'GREETING:\s*["\']([^"\']+)["\']', system_prompt, re.IGNORECASE
+                )
+                if greeting_match:
+                    initial_greeting = greeting_match.group(1)
+                    initial_greeting = initial_greeting.replace(
+                        "{{first_name}}", first_name
+                    )
+
+        except Exception as e:
+            log.error(f"Error loading agent {agent_id}: {e}")
+
+    # Store call config for AVR providers to fetch
+    await store_call_config(
+        call_id=call_id,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        system_prompt=system_prompt,
+        voice_model=voice_model,
+        temperature=temperature,
+        initial_greeting=initial_greeting,
+        variables={"lead_name": lead_name or "", "business_name": business_name or ""},
+        metadata={
+            "destination": destination,
+            "caller_id": caller_id,
+            "bot_port": allocation.port,
+        },
+    )
+
+    # Originate call through Asterisk AMI
+    try:
+        ami = await get_ami_client()
+        if not ami.is_connected:
+            # Release allocation on failure
+            await pool.release(call_id)
+            return JSONResponse(
+                status_code=503,
+                content={"error": "Asterisk AMI not connected"},
+            )
+
+        result = await ami.originate_call(
+            destination=destination,
+            caller_id=caller_id,
+            extension=str(allocation.port),  # Route to bot extension (9092-9111)
+            variables={"CALL_ID": call_id, "AGENT_ID": str(agent_id or "")},
+        )
+
+        if result.get("Response") == "Success":
+            return {
+                "success": True,
+                "call_id": call_id,
+                "bot_port": allocation.port,
+                "destination": destination,
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+            }
+        else:
+            # Release allocation on failure
+            await pool.release(call_id)
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Call origination failed", "ami_response": result},
+            )
+
+    except Exception as e:
+        # Release allocation on failure
+        await pool.release(call_id)
+        log.error(f"AVR call origination error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e)},
+        )
+
+
+@app.post("/avr/call/{call_id}/end")
+async def end_avr_call(call_id: str):
+    """
+    End an AVR call and release resources.
+
+    This releases the AVR bot allocation and removes the call config.
+    """
+    from core.avr_pool import get_avr_pool
+    from core.avr_config_store import remove_call_config
+
+    pool = get_avr_pool()
+
+    # Release bot allocation
+    allocation = await pool.release(call_id)
+
+    # Remove call config
+    config = await remove_call_config(call_id)
+
+    return {
+        "success": True,
+        "call_id": call_id,
+        "released_port": allocation.port if allocation else None,
+        "had_config": config is not None,
+    }
+
+
+@app.get("/avr/config/store/stats")
+async def get_avr_config_store_stats():
+    """Get AVR config store statistics."""
+    from core.avr_config_store import get_avr_config_store
+
+    store = get_avr_config_store()
+    return await store.get_stats()
+
+
+# =============================================================================
+# WEBPHONE TEST CALL ENDPOINT
+# =============================================================================
+
+
+@app.post("/avr/webphone/test")
+async def webphone_test_call(
+    agent_id: int,
+    extension: Optional[str] = None,
+):
+    """
+    Set up a test call configuration for WebPhone.
+
+    This stores the agent config so when the WebPhone calls the specified
+    extension, the AVR bot uses the correct agent configuration.
+
+    Args:
+        agent_id: Agent ID to test
+        extension: Target extension (default: 9092)
+
+    Returns:
+        Configuration for WebPhone to dial
+    """
+    from core.avr_pool import get_avr_pool
+    from core.avr_config_store import store_call_config
+    from utils.storage import get_db
+    import uuid as uuid_lib
+
+    target_extension = extension or "9092"
+
+    # Load agent configuration
+    db = get_db()
+    agent = db.get_agent(agent_id)
+
+    if not agent:
+        return JSONResponse(
+            status_code=404,
+            content={"error": f"Agent {agent_id} not found"},
+        )
+
+    # Generate a call ID (will be replaced by actual UUID from AudioSocket)
+    # For WebPhone, we use the extension as a pseudo-call-id initially
+    call_id = f"webphone-{target_extension}-{uuid_lib.uuid4().hex[:8]}"
+
+    # Extract agent settings
+    system_prompt = agent.get("prompt", "You are a helpful AI assistant.")
+    voice_model = agent.get("voice_model", "en-US-AvaMultilingualNeural")
+    temperature = agent.get("temperature", 0.7)
+
+    # Store config (the actual AudioSocket UUID will be different, but
+    # we'll set up the LLM provider to check for webphone prefix too)
+    await store_call_config(
+        call_id=call_id,
+        agent_id=agent_id,
+        agent_name=agent.get("name", f"Agent {agent_id}"),
+        system_prompt=system_prompt,
+        voice_model=voice_model,
+        temperature=temperature,
+        metadata={"source": "webphone", "extension": target_extension},
+    )
+
+    return {
+        "success": True,
+        "call_id": call_id,
+        "agent_id": agent_id,
+        "agent_name": agent.get("name"),
+        "extension": target_extension,
+        "dial_string": f"sip:{target_extension}@asterisk",
+        "instructions": f"Call extension {target_extension} from WebPhone to test agent",
+    }
+
+
+# In-memory storage for webphone bot settings
+_webphone_bot_settings = {}
+
+
+@app.post("/api/avr/bot")
+async def configure_avr_bot(request: Request):
+    """
+    Configure an AVR bot with voice and system prompt settings.
+
+    This stores the configuration which the LLM provider will use for calls.
+    """
+    data = await request.json()
+    voice = data.get("voice", "aura-asteria-en")
+    extension = data.get("extension", "9092")
+    system_prompt = data.get("systemPrompt", "You are a helpful AI assistant.")
+    temperature = data.get("temperature", 0.7)
+
+    # Validate voice
+    valid_voices = [
+        "aura-asteria-en",
+        "aura-luna-en",
+        "aura-stella-en",
+        "aura-orion-en",
+        "aura-arcas-en",
+        "aura-perseus-en",
+        "aura-angus-en",
+        "aura-orpheus-en",
+        "aura-helios-en",
+        "aura-zeus-en",
+        "aura-athena-en",
+        "aura-hera-en",
+    ]
+
+    if voice not in valid_voices:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"Invalid voice. Must be one of: {valid_voices}"},
+        )
+
+    # Store settings for this extension
+    _webphone_bot_settings[extension] = {
+        "voice": voice,
+        "system_prompt": system_prompt,
+        "temperature": temperature,
+    }
+
+    log.info(
+        f"Configured bot {extension}: voice={voice}, prompt_len={len(system_prompt)}"
+    )
+
+    return {
+        "success": True,
+        "voice": voice,
+        "extension": extension,
+        "message": f"Bot {extension} configured with voice {voice}",
+    }
+
+
+@app.get("/api/avr/bot/{extension}")
+async def get_avr_bot_config(extension: str):
+    """Get the current configuration for a bot extension."""
+    config = _webphone_bot_settings.get(
+        extension,
+        {
+            "voice": "aura-asteria-en",
+            "system_prompt": "You are a helpful AI assistant.",
+            "temperature": 0.7,
+        },
+    )
+    return config
+
+
+@app.post("/api/avr/voice")
+async def change_avr_voice(request: Request):
+    """
+    Change the voice for an AVR bot.
+
+    This updates the stored configuration for the specified extension.
+    """
+    data = await request.json()
+    voice = data.get("voice", "aura-asteria-en")
+    extension = data.get("extension", "9092")
+
+    # Validate voice
+    valid_voices = [
+        "aura-asteria-en",
+        "aura-luna-en",
+        "aura-stella-en",
+        "aura-orion-en",
+        "aura-arcas-en",
+        "aura-perseus-en",
+        "aura-angus-en",
+        "aura-orpheus-en",
+        "aura-helios-en",
+        "aura-zeus-en",
+        "aura-athena-en",
+        "aura-hera-en",
+    ]
+
+    if voice not in valid_voices:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"Invalid voice. Must be one of: {valid_voices}"},
+        )
+
+    # Update settings for this extension
+    if extension not in _webphone_bot_settings:
+        _webphone_bot_settings[extension] = {
+            "system_prompt": "You are a helpful AI assistant.",
+            "temperature": 0.7,
+        }
+
+    _webphone_bot_settings[extension]["voice"] = voice
+    log.info(f"Changed voice for bot {extension} to {voice}")
+
+    return {
+        "success": True,
+        "voice": voice,
+        "extension": extension,
+        "message": f"Voice changed to {voice}",
+    }
 
 
 def run_server():

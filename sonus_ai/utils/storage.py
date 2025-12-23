@@ -36,6 +36,7 @@ ALLOWED_LEAD_FIELDS: FrozenSet[str] = frozenset(
         "status",
         "attempts",
         "last_called",
+        "last_dial_attempt",
     }
 )
 
@@ -210,6 +211,12 @@ class DatabaseManager:
                 pass
             try:
                 cursor.execute("ALTER TABLE leads ADD COLUMN data_source TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE leads ADD COLUMN last_dial_attempt TIMESTAMP"
+                )
             except sqlite3.OperationalError:
                 pass
 
@@ -426,6 +433,13 @@ class DatabaseManager:
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_call_history_campaign_time 
                 ON call_history(campaign_id, created_at DESC)
+            """)
+
+            # Index for leads currently in dialing status (for crash recovery)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_leads_dialing_status 
+                ON leads(status, last_dial_attempt)
+                WHERE status = 'dialing'
             """)
 
             conn.commit()
@@ -831,6 +845,7 @@ class DatabaseManager:
         disposition: Optional[str] = None,
         recording_path: Optional[str] = None,
         transcript: Optional[str] = None,
+        call_sid: Optional[str] = None,
     ) -> Optional[int]:
         """Create a new call history record.
 
@@ -843,6 +858,7 @@ class DatabaseManager:
             disposition: Call outcome (answered, no_answer, voicemail, etc.)
             recording_path: Path to recording file
             transcript: Call transcript
+            call_sid: SignalWire call SID for linking recordings
 
         Returns:
             Call record ID if successful, None otherwise
@@ -855,8 +871,8 @@ class DatabaseManager:
             cursor.execute(
                 """
                 INSERT INTO call_history
-                (lead_id, campaign_id, bot_id, phone, duration, disposition, recording_path, transcript)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (lead_id, campaign_id, bot_id, phone, duration, disposition, recording_path, transcript, call_sid)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                     lead_id,
@@ -867,6 +883,7 @@ class DatabaseManager:
                     disposition,
                     recording_path,
                     transcript,
+                    call_sid,
                 ),
             )
             return cursor.lastrowid
@@ -1285,6 +1302,234 @@ class DatabaseManager:
                 "UPDATE leads SET status = ? WHERE id = ?", (status, lead_id)
             )
             return cursor.rowcount > 0
+
+    # ==================== LEAD PERSISTENCE FOR CRASH RECOVERY ====================
+
+    def set_lead_dialing(
+        self,
+        lead_id: int,
+        campaign_id: int,
+        bot_id: Optional[str] = None,
+    ) -> bool:
+        """Mark a lead as currently being dialed.
+
+        Called when a lead enters leads_in_progress. Updates status to 'dialing'
+        and sets last_dial_attempt timestamp for crash recovery.
+
+        Args:
+            lead_id: Lead ID
+            campaign_id: Campaign ID
+            bot_id: Bot ID handling this lead (optional, for debugging)
+
+        Returns:
+            True if updated successfully, False otherwise
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE leads 
+                SET status = 'dialing', 
+                    last_dial_attempt = CURRENT_TIMESTAMP,
+                    campaign_id = ?
+                WHERE id = ?
+                """,
+                (campaign_id, lead_id),
+            )
+            return cursor.rowcount > 0
+
+    def complete_lead_call(
+        self,
+        lead_id: int,
+        disposition: str,
+        increment_attempts: bool = True,
+    ) -> bool:
+        """Mark a lead's call as completed with disposition.
+
+        Called when a call completes (answered, no_answer, busy, failed, etc.).
+        Updates status based on disposition and increments attempt count.
+
+        Args:
+            lead_id: Lead ID
+            disposition: Call disposition (answered, no_answer, busy, failed, voicemail, etc.)
+            increment_attempts: Whether to increment the attempts counter
+
+        Returns:
+            True if updated successfully, False otherwise
+        """
+        # Map dispositions to lead statuses
+        status_map = {
+            "answered": "completed",
+            "completed": "completed",
+            "no_answer": "retry",
+            "busy": "retry",
+            "failed": "retry",
+            "voicemail": "voicemail",
+            "dnc_blocked": "dnc_blocked",
+        }
+        new_status = status_map.get(disposition, "retry")
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if increment_attempts:
+                cursor.execute(
+                    """
+                    UPDATE leads 
+                    SET status = ?,
+                        last_called = CURRENT_TIMESTAMP,
+                        attempts = attempts + 1
+                    WHERE id = ?
+                    """,
+                    (new_status, lead_id),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE leads 
+                    SET status = ?,
+                        last_called = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (new_status, lead_id),
+                )
+            return cursor.rowcount > 0
+
+    def get_leads_in_dialing(
+        self,
+        campaign_id: Optional[int] = None,
+        stale_threshold_seconds: int = 3600,
+    ) -> List[Dict[str, Any]]:
+        """Get leads that are currently marked as 'dialing'.
+
+        Used for crash recovery - returns leads that were in progress when
+        the system crashed. Optionally filters to only stale entries.
+
+        Args:
+            campaign_id: Optional filter by campaign ID
+            stale_threshold_seconds: Only return leads older than this (default 1 hour)
+
+        Returns:
+            List of lead dictionaries with decrypted phone numbers
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            query = """
+                SELECT * FROM leads 
+                WHERE status = 'dialing'
+            """
+            params = []
+
+            if campaign_id is not None:
+                query += " AND campaign_id = ?"
+                params.append(campaign_id)
+
+            if stale_threshold_seconds > 0:
+                query += """ 
+                    AND (last_dial_attempt IS NULL 
+                         OR last_dial_attempt < datetime('now', ? || ' seconds'))
+                """
+                params.append(-stale_threshold_seconds)
+
+            query += " ORDER BY last_dial_attempt ASC"
+            cursor.execute(query, params)
+
+            leads = []
+            for row in cursor.fetchall():
+                lead = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if lead.get("phone"):
+                    lead["phone"] = decrypt_phone(lead["phone"])
+                leads.append(lead)
+            return leads
+
+    def reset_stale_dialing_leads(
+        self,
+        stale_threshold_seconds: int = 3600,
+        new_status: str = "retry",
+    ) -> int:
+        """Reset leads that have been in 'dialing' status too long.
+
+        Used during startup to recover from crashes. Resets stale dialing
+        leads back to retry status so they can be re-queued.
+
+        Args:
+            stale_threshold_seconds: Consider leads stale after this many seconds
+            new_status: Status to set for stale leads (default 'retry')
+
+        Returns:
+            Number of leads reset
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE leads 
+                SET status = ?
+                WHERE status = 'dialing'
+                  AND (last_dial_attempt IS NULL 
+                       OR last_dial_attempt < datetime('now', ? || ' seconds'))
+                """,
+                (new_status, -stale_threshold_seconds),
+            )
+            return cursor.rowcount
+
+    def sync_leads_in_progress(
+        self,
+        lead_ids_in_memory: List[int],
+    ) -> Dict[str, int]:
+        """Sync in-memory leads_in_progress with database state.
+
+        Ensures database accurately reflects which leads are being dialed.
+        Resets any DB leads marked as 'dialing' that are NOT in memory.
+
+        Args:
+            lead_ids_in_memory: List of lead IDs currently in leads_in_progress
+
+        Returns:
+            Dict with 'synced' (leads confirmed in DB) and 'reset' (stale leads reset)
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # First, ensure all in-memory leads are marked as dialing in DB
+            synced = 0
+            for lead_id in lead_ids_in_memory:
+                cursor.execute(
+                    """
+                    UPDATE leads 
+                    SET status = 'dialing', last_dial_attempt = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status != 'dialing'
+                    """,
+                    (lead_id,),
+                )
+                synced += cursor.rowcount
+
+            # Reset any leads marked as 'dialing' in DB that are NOT in memory
+            # (orphaned from previous crash)
+            reset = 0
+            if lead_ids_in_memory:
+                placeholders = ",".join("?" * len(lead_ids_in_memory))
+                cursor.execute(
+                    f"""
+                    UPDATE leads 
+                    SET status = 'retry'
+                    WHERE status = 'dialing' AND id NOT IN ({placeholders})
+                    """,
+                    lead_ids_in_memory,
+                )
+                reset = cursor.rowcount
+            else:
+                # No leads in memory, reset all dialing leads
+                cursor.execute(
+                    """
+                    UPDATE leads 
+                    SET status = 'retry'
+                    WHERE status = 'dialing'
+                    """
+                )
+                reset = cursor.rowcount
+
+            return {"synced": synced, "reset": reset}
 
     def get_lead_id_by_phone(self, phone: str) -> Optional[int]:
         """Get lead ID by phone number.

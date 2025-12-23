@@ -1,7 +1,7 @@
 """
 Sonus AI - Predictive Dialer
 Bot pool management with ratio-based predictive dialing
-Handles 1-20 concurrent bots, campaigns, lead queues, and compliance
+Handles configurable concurrent bots, campaigns, lead queues, and compliance
 
 Features:
 - Campaign-level concurrency limits
@@ -25,10 +25,234 @@ import pytz
 
 from utils.logging import get_logger, bind_context, clear_context
 
+# ========== Input Validation Constants ==========
+PHONE_MIN_DIGITS = 10
+PHONE_MAX_DIGITS = 15
+# Characters allowed in phone numbers (digits, +, -, spaces, parentheses)
+PHONE_ALLOWED_CHARS = set("0123456789+-() ")
+# E.164 format regex: +[country code][number] where total is 1-15 digits
+E164_PATTERN = re.compile(r"^\+[1-9]\d{0,14}$")
+# US 10-digit pattern
+US_PHONE_PATTERN = re.compile(r"^\d{10}$")
+# Characters that could be used for command injection
+DANGEROUS_CHARS = set(";|&$`\\\"'<>{}[]!#*?~\n\r\t")
+
+
+class InputValidationError(ValueError):
+    """Raised when input validation fails."""
+
+    pass
+
+
+def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
+    """
+    Validate and normalize a phone number.
+
+    Args:
+        phone: Raw phone number string
+
+    Returns:
+        Tuple of (is_valid, normalized_number, error_message)
+    """
+    if not phone:
+        return False, "", "Phone number cannot be empty"
+
+    if not isinstance(phone, str):
+        return False, "", f"Phone number must be a string, got {type(phone).__name__}"
+
+    # Check for dangerous characters (command injection prevention)
+    dangerous_found = DANGEROUS_CHARS.intersection(set(phone))
+    if dangerous_found:
+        return False, "", f"Phone number contains invalid characters: {dangerous_found}"
+
+    # Remove all non-digit characters for normalization
+    normalized = re.sub(r"\D", "", phone)
+
+    # Handle US numbers with country code
+    if len(normalized) == 11 and normalized.startswith("1"):
+        normalized = normalized[1:]
+
+    # Validate length
+    if len(normalized) < PHONE_MIN_DIGITS:
+        return (
+            False,
+            "",
+            f"Phone number too short: {len(normalized)} digits (minimum {PHONE_MIN_DIGITS})",
+        )
+
+    if len(normalized) > PHONE_MAX_DIGITS:
+        return (
+            False,
+            "",
+            f"Phone number too long: {len(normalized)} digits (maximum {PHONE_MAX_DIGITS})",
+        )
+
+    return True, normalized, "OK"
+
+
+def validate_caller_id(caller_id: str) -> Tuple[bool, str]:
+    """
+    Validate caller ID format (must be valid E.164 or empty for default).
+
+    Args:
+        caller_id: Caller ID string
+
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not caller_id:
+        return True, "OK"
+
+    if not isinstance(caller_id, str):
+        return False, f"Caller ID must be a string, got {type(caller_id).__name__}"
+
+    # Check for dangerous characters
+    dangerous_found = DANGEROUS_CHARS.intersection(set(caller_id))
+    if dangerous_found:
+        return False, f"Caller ID contains invalid characters: {dangerous_found}"
+
+    # E.164: +[country][number] where number is 1-14 digits
+    if E164_PATTERN.match(caller_id):
+        return True, "OK"
+
+    # US 10-digit (will be converted to +1XXXXXXXXXX)
+    if US_PHONE_PATTERN.match(caller_id):
+        return True, "OK"
+
+    # US 11-digit with country code
+    if re.match(r"^1\d{10}$", caller_id):
+        return True, "OK"
+
+    return (
+        False,
+        f"Invalid caller_id format: '{caller_id}'. Must be E.164 format (+1234567890) or 10-digit US number",
+    )
+
+
+def sanitize_for_asterisk(value: str) -> str:
+    """
+    Sanitize a string value before passing to Asterisk CLI.
+
+    Removes or escapes characters that could be used for command injection.
+
+    Args:
+        value: Raw string value
+
+    Returns:
+        Sanitized string safe for Asterisk CLI
+
+    Raises:
+        InputValidationError: If value contains dangerous patterns
+    """
+    if not value:
+        return ""
+
+    if not isinstance(value, str):
+        raise InputValidationError(
+            f"Value must be a string, got {type(value).__name__}"
+        )
+
+    # Check for obvious command injection patterns
+    injection_patterns = [
+        "$(",
+        "`",
+        "&&",
+        "||",
+        ";",
+        "|",
+        ">",
+        "<",
+        "\n",
+        "\r",
+        "\\",
+        "'",
+        '"',
+        "{",
+        "}",
+    ]
+
+    for pattern in injection_patterns:
+        if pattern in value:
+            raise InputValidationError(f"Value contains dangerous pattern: '{pattern}'")
+
+    # Remove any remaining dangerous characters
+    sanitized = "".join(c for c in value if c not in DANGEROUS_CHARS)
+
+    # Limit length to prevent buffer issues
+    max_length = 256
+    if len(sanitized) > max_length:
+        sanitized = sanitized[:max_length]
+
+    return sanitized
+
+
+def validate_extension(extension: str) -> Tuple[bool, str]:
+    """
+    Validate Asterisk extension format.
+
+    Args:
+        extension: Extension string
+
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not extension:
+        return False, "Extension cannot be empty"
+
+    if not isinstance(extension, str):
+        return False, f"Extension must be a string, got {type(extension).__name__}"
+
+    # Extensions should be alphanumeric only
+    if not re.match(r"^[a-zA-Z0-9_-]+$", extension):
+        return False, f"Invalid extension format: '{extension}'. Must be alphanumeric"
+
+    if len(extension) > 32:
+        return False, f"Extension too long: {len(extension)} chars (maximum 32)"
+
+    return True, "OK"
+
+
+def validate_context(context: str) -> Tuple[bool, str]:
+    """
+    Validate Asterisk context format.
+
+    Args:
+        context: Context string
+
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not context:
+        return False, "Context cannot be empty"
+
+    if not isinstance(context, str):
+        return False, f"Context must be a string, got {type(context).__name__}"
+
+    # Contexts should be alphanumeric with hyphens/underscores only
+    if not re.match(r"^[a-zA-Z0-9_-]+$", context):
+        return (
+            False,
+            f"Invalid context format: '{context}'. Must be alphanumeric with hyphens/underscores",
+        )
+
+    if len(context) > 64:
+        return False, f"Context too long: {len(context)} chars (maximum 64)"
+
+    return True, "OK"
+
+
 # Memory management constants
 MAX_CALL_TIMESTAMPS = 7200  # Keep 2 hours of timestamps (assuming ~1 call/second max)
 MAX_CALL_DURATIONS = 1000  # Keep last 1000 call durations
 MAX_CALL_FREQUENCY_ENTRIES = 100  # Max entries per phone in frequency tracker
+MAX_CALL_FREQUENCY_PHONES = 10000  # Max unique phone numbers to track
+MAX_LEADS_IN_PROGRESS = 500  # Max leads in progress at once
+MAX_CALL_STATUS_CALLBACKS = 1000  # Max pending call status callbacks
+CLEANUP_INTERVAL_SECONDS = 60  # Run cleanup every 60 seconds
+STALE_LEAD_TIMEOUT_SECONDS = 3600  # Consider leads stale after 1 hour
+STALE_CALLBACK_TIMEOUT_SECONDS = 300  # Consider callbacks stale after 5 minutes
+DB_SYNC_INTERVAL_SECONDS = 30  # Sync in-memory state to DB every 30 seconds
+STATS_CACHE_TTL_SECONDS = 5.0  # Stats cache time-to-live in seconds
 
 # Retry configuration
 DEFAULT_MAX_RETRY_ATTEMPTS = 2
@@ -43,6 +267,14 @@ CALLING_HOURS_END = dt_time(21, 0)  # 9:00 PM local
 
 # Telephony manager - supports both SignalWire Cloud and Asterisk/VoIP Studio
 import os
+
+# Bot pool configuration - configurable via environment variable
+DEFAULT_MAX_BOTS = int(
+    os.getenv("MAX_BOTS", "100")
+)  # Default 100, configurable via MAX_BOTS env var
+MIN_ALLOWED_BOTS = 1  # Minimum allowed value for max_bots
+MAX_ALLOWED_BOTS = 1000  # Maximum allowed value for max_bots
+BOT_LIMIT_WARNING_THRESHOLD = 0.9  # Warn when at 90% of max_bots
 
 # Check which telephony backend to use
 USE_SIGNALWIRE = os.getenv("USE_SIGNALWIRE", "false").lower() == "true"
@@ -93,6 +325,9 @@ class Lead:
     priority: int = 0
     attempts: int = 0
     last_attempt: Optional[datetime] = None
+    next_attempt_time: Optional[float] = (
+        None  # Unix timestamp when lead can be dialed again
+    )
     name: str = ""  # Lead name for prompt variable substitution
     metadata: Dict[str, Any] = field(default_factory=dict)
 
@@ -160,23 +395,106 @@ class DialerStats:
     average_call_duration: float = 0.0
     bots_crashed: int = 0
     timestamp: datetime = field(default_factory=datetime.now)
+    # Compliance metrics
+    dnc_blocks: int = 0  # Count of DNC blocked calls
+    timezone_violations: int = 0  # Count of timezone blocked calls
+    frequency_violations: int = 0  # Count of frequency blocked calls
+    compliance_errors: int = 0  # Count of compliance check errors
+
+
+@dataclass
+class StatsCache:
+    """Cache for dialer statistics with TTL-based invalidation.
+
+    Provides O(1) stats retrieval when data hasn't changed.
+    Cache is invalidated when:
+    - TTL expires (STATS_CACHE_TTL_SECONDS)
+    - Key counters change (total_calls, successful_calls, failed_calls, bots_crashed)
+    - Bot or campaign count changes
+    """
+
+    data: Dict[str, Any] = field(default_factory=dict)
+    last_updated: float = 0.0
+    # Snapshot of counters for change detection
+    _snapshot_total_calls: int = 0
+    _snapshot_successful_calls: int = 0
+    _snapshot_failed_calls: int = 0
+    _snapshot_bots_crashed: int = 0
+    _snapshot_bot_count: int = 0
+    _snapshot_campaign_count: int = 0
+
+    def needs_refresh(
+        self, stats: DialerStats, bot_count: int, campaign_count: int
+    ) -> bool:
+        """Check if cache needs refresh based on TTL and counter changes.
+
+        Args:
+            stats: Current DialerStats object
+            bot_count: Current number of bots
+            campaign_count: Current number of campaigns
+
+        Returns:
+            True if cache should be refreshed, False otherwise
+        """
+        # Check TTL
+        if time.time() - self.last_updated > STATS_CACHE_TTL_SECONDS:
+            return True
+
+        # Check if key counters changed
+        if (
+            stats.total_calls_today != self._snapshot_total_calls
+            or stats.successful_calls_today != self._snapshot_successful_calls
+            or stats.failed_calls_today != self._snapshot_failed_calls
+            or stats.bots_crashed != self._snapshot_bots_crashed
+            or bot_count != self._snapshot_bot_count
+            or campaign_count != self._snapshot_campaign_count
+        ):
+            return True
+
+        return False
+
+    def update_snapshot(
+        self, stats: DialerStats, bot_count: int, campaign_count: int
+    ) -> None:
+        """Update snapshot values after cache refresh.
+
+        Args:
+            stats: Current DialerStats object
+            bot_count: Current number of bots
+            campaign_count: Current number of campaigns
+        """
+        self.last_updated = time.time()
+        self._snapshot_total_calls = stats.total_calls_today
+        self._snapshot_successful_calls = stats.successful_calls_today
+        self._snapshot_failed_calls = stats.failed_calls_today
+        self._snapshot_bots_crashed = stats.bots_crashed
+        self._snapshot_bot_count = bot_count
+        self._snapshot_campaign_count = campaign_count
 
 
 class PredictiveDialer:
     """
     Predictive dialer with bot pool management
-    Handles 1-20 concurrent bots with ratio-based dialing
+    Handles configurable concurrent bots with ratio-based dialing
+
+    Max bots can be configured via MAX_BOTS environment variable (default: 100, range: 1-1000)
     """
 
-    def __init__(self, max_bots: int = 20, min_bots: int = 1):
+    def __init__(self, max_bots: int = DEFAULT_MAX_BOTS, min_bots: int = 1):
         """
         Initialize dialer
 
         Args:
-            max_bots: Maximum concurrent bots (1-20)
+            max_bots: Maximum concurrent bots (1-1000, default from MAX_BOTS env var or 100)
             min_bots: Minimum concurrent bots
         """
-        self.max_bots = min(max(max_bots, 1), 20)
+        # Validate max_bots within allowed range
+        if max_bots < MIN_ALLOWED_BOTS or max_bots > MAX_ALLOWED_BOTS:
+            log.warning(
+                f"max_bots={max_bots} outside valid range ({MIN_ALLOWED_BOTS}-{MAX_ALLOWED_BOTS}), "
+                f"clamping to valid range"
+            )
+        self.max_bots = min(max(max_bots, MIN_ALLOWED_BOTS), MAX_ALLOWED_BOTS)
         self.min_bots = max(min_bots, 1)
 
         # Bot pool
@@ -192,6 +510,12 @@ class PredictiveDialer:
         self.lead_queues: Dict[str, List[Tuple[int, int, Lead]]] = defaultdict(list)
         self._lead_counter: int = 0  # For stable sort tiebreaker
         self.leads_in_progress: Set[str] = set()
+        self._leads_in_progress_timestamps: Dict[
+            str, float
+        ] = {}  # Track when leads were added
+        # Delayed leads queue - min-heap keyed by next_attempt_time for cooldown handling
+        # Format: (next_attempt_time, counter, lead)
+        self.delayed_leads: List[Tuple[float, int, Lead]] = []
 
         # Dialing configuration
         self.ratio: float = 2.0  # Lines per available agent (1.0-5.0)
@@ -200,6 +524,9 @@ class PredictiveDialer:
 
         # Statistics - use deques with maxlen for automatic eviction
         self.stats = DialerStats()
+        self.stats_cache = (
+            StatsCache()
+        )  # Cache for get_stats() with TTL-based invalidation
         self.call_timestamps: deque[float] = deque(maxlen=MAX_CALL_TIMESTAMPS)
         self.call_durations: deque[float] = deque(maxlen=MAX_CALL_DURATIONS)
 
@@ -227,14 +554,31 @@ class PredictiveDialer:
         self.dialer_task: Optional[asyncio.Task] = None
         self.stats_task: Optional[asyncio.Task] = None
         self.monitor_task: Optional[asyncio.Task] = None
+        self.cleanup_task: Optional[asyncio.Task] = None  # Dedicated cleanup task
 
         # Shutdown flag
         self.shutdown_event = asyncio.Event()
 
-        # Lock for thread-safe operations
+        # Lock for thread-safe operations (campaign/bot management)
         self.lock = asyncio.Lock()
+        
+        # Per-campaign locks for fine-grained concurrency control
+        self._campaign_locks: Dict[str, asyncio.Lock] = {}
+        
+        # Lock for shared state (leads_in_progress, campaign_concurrency)
+        # This is a lightweight lock for frequently-accessed shared state
+        self._shared_state_lock = asyncio.Lock()
 
         log.info("dialer_initialized", max_bots=self.max_bots, ratio=self.ratio)
+    
+    def _get_campaign_lock(self, campaign_id: str) -> asyncio.Lock:
+        """Get or create a lock for a specific campaign.
+        
+        This enables fine-grained locking per campaign instead of a single global lock.
+        """
+        if campaign_id not in self._campaign_locks:
+            self._campaign_locks[campaign_id] = asyncio.Lock()
+        return self._campaign_locks[campaign_id]
 
     async def initialize(self):
         """Initialize dialer and dependencies"""
@@ -249,15 +593,132 @@ class PredictiveDialer:
             else:
                 log.info("Using SignalWire cloud telephony")
 
+            # Recover leads from DB that were in 'dialing' status (crash recovery)
+            await self._recover_leads_from_db()
+
             # Start background tasks
             self.dialer_task = asyncio.create_task(self._dialer_loop())
             self.stats_task = asyncio.create_task(self._stats_loop())
             self.monitor_task = asyncio.create_task(self._monitor_loop())
+            self.db_sync_task = asyncio.create_task(self._db_sync_loop())
 
             log.info("Dialer initialized successfully")
         except Exception as e:
             log.error(f"Failed to initialize dialer: {e}")
             raise
+
+    # ========== Lead Persistence for Crash Recovery ==========
+
+    async def _recover_leads_from_db(self) -> int:
+        """Recover leads that were in 'dialing' status from a previous crash.
+
+        On startup, reset any leads marked as 'dialing' back to 'retry' status
+        so they can be re-queued for another attempt.
+
+        Returns:
+            Number of leads recovered/reset
+        """
+        try:
+            db = get_db()
+            # Reset stale leads that were left in 'dialing' status
+            # Use 60 second threshold - if lead has been 'dialing' for over a minute,
+            # it's from a previous crash
+            recovered = db.reset_stale_dialing_leads(
+                stale_threshold_seconds=60, new_status="retry"
+            )
+            if recovered > 0:
+                log.info(
+                    f"CRASH RECOVERY: Reset {recovered} leads from 'dialing' to 'retry' status"
+                )
+            return recovered
+        except Exception as e:
+            log.error(f"Error recovering leads from DB: {e}")
+            return 0
+
+    def _persist_lead_dialing(self, lead: Lead, bot_id: str) -> None:
+        """Persist lead as 'dialing' in the database.
+
+        Called when a lead is dispatched to a bot. This enables crash recovery
+        by tracking which leads are currently being processed.
+
+        Args:
+            lead: Lead being dialed
+            bot_id: ID of the bot handling this lead
+        """
+        try:
+            # Only persist if lead_id is a database ID (numeric)
+            if lead.lead_id.isdigit():
+                db = get_db()
+                campaign_id_int = (
+                    int(lead.campaign_id) if lead.campaign_id.isdigit() else None
+                )
+                if campaign_id_int:
+                    db.set_lead_dialing(
+                        lead_id=int(lead.lead_id),
+                        campaign_id=campaign_id_int,
+                        bot_id=bot_id,
+                    )
+        except Exception as e:
+            # Log but don't fail - persistence is best-effort
+            log.warning(f"Failed to persist lead {lead.lead_id} as dialing: {e}")
+
+    def _persist_lead_completed(self, lead: Lead, disposition: str) -> None:
+        """Persist lead call completion in the database.
+
+        Called when a call completes (success or failure). Updates the lead
+        status based on the disposition.
+
+        Args:
+            lead: Lead that was called
+            disposition: Call outcome (answered, no_answer, busy, failed, etc.)
+        """
+        try:
+            # Only persist if lead_id is a database ID (numeric)
+            if lead.lead_id.isdigit():
+                db = get_db()
+                db.complete_lead_call(
+                    lead_id=int(lead.lead_id),
+                    disposition=disposition,
+                    increment_attempts=True,
+                )
+        except Exception as e:
+            # Log but don't fail - persistence is best-effort
+            log.warning(
+                f"Failed to persist lead {lead.lead_id} completion ({disposition}): {e}"
+            )
+
+    async def _db_sync_loop(self):
+        """Background task to periodically sync in-memory state to database.
+
+        This ensures the database accurately reflects which leads are being
+        processed, enabling accurate crash recovery.
+        """
+        log.info("DB sync loop started")
+
+        while not self.shutdown_event.is_set():
+            try:
+                await asyncio.sleep(DB_SYNC_INTERVAL_SECONDS)
+
+                # Get lead IDs currently in progress (only numeric IDs)
+                lead_ids_in_memory = [
+                    int(lid) for lid in self.leads_in_progress if lid.isdigit()
+                ]
+
+                if lead_ids_in_memory:
+                    db = get_db()
+                    result = db.sync_leads_in_progress(lead_ids_in_memory)
+                    if result["synced"] > 0 or result["reset"] > 0:
+                        log.debug(
+                            f"DB sync: {result['synced']} synced, {result['reset']} reset"
+                        )
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.error(f"Error in DB sync loop: {e}")
+                await asyncio.sleep(DB_SYNC_INTERVAL_SECONDS)
+
+        log.info("DB sync loop stopped")
 
     # ========== Campaign Management ==========
 
@@ -288,11 +749,21 @@ class PredictiveDialer:
             if campaign_id in self.campaigns:
                 raise ValueError(f"Campaign {campaign_id} already exists")
 
-            # Validate caller_id format to prevent carrier rejections
+            # Validate caller_id format (E.164 or 10-digit US)
             if caller_id:
-                valid, reason = self._validate_caller_id(caller_id)
+                valid, reason = validate_caller_id(caller_id)
                 if not valid:
-                    raise ValueError(reason)
+                    raise ValueError(f"Invalid caller_id: {reason}")
+
+            # Validate context format (alphanumeric with hyphens/underscores)
+            valid, reason = validate_context(context)
+            if not valid:
+                raise ValueError(f"Invalid context: {reason}")
+
+            # Validate extension format (alphanumeric)
+            valid, reason = validate_extension(extension)
+            if not valid:
+                raise ValueError(f"Invalid extension: {reason}")
 
             campaign = Campaign(
                 campaign_id=campaign_id,
@@ -395,14 +866,14 @@ class PredictiveDialer:
 
     async def add_leads(self, campaign_id: str, leads: List[Dict[str, Any]]) -> int:
         """
-        Add leads to a campaign
+        Add leads to a campaign with phone number validation.
 
         Args:
             campaign_id: Campaign identifier
             leads: List of lead dictionaries with phone_number, priority, etc.
 
         Returns:
-            Number of leads added
+            Number of leads added (invalid leads are skipped with warning)
         """
         async with self.lock:
             if campaign_id not in self.campaigns:
@@ -411,13 +882,30 @@ class PredictiveDialer:
 
             campaign = self.campaigns[campaign_id]
             added = 0
+            skipped = 0
 
             for lead_data in leads:
+                # Validate phone number before adding
+                raw_phone = lead_data.get("phone_number", "")
+                is_valid, normalized_phone, error_msg = validate_phone_number(raw_phone)
+
+                if not is_valid:
+                    log.warning(
+                        "lead_skipped_invalid_phone",
+                        phone=raw_phone[:20]
+                        if raw_phone
+                        else "empty",  # Truncate for logging
+                        error=error_msg,
+                        campaign_id=campaign_id,
+                    )
+                    skipped += 1
+                    continue
+
                 lead = Lead(
                     lead_id=lead_data.get(
                         "lead_id", f"{campaign_id}-{len(campaign.leads)}"
                     ),
-                    phone_number=lead_data["phone_number"],
+                    phone_number=normalized_phone,  # Use normalized phone
                     campaign_id=campaign_id,
                     priority=lead_data.get("priority", 0),
                     name=lead_data.get("name", ""),  # Lead name for prompt variables
@@ -433,7 +921,9 @@ class PredictiveDialer:
                 )
                 added += 1
 
-            log.info("leads_added", campaign_id=campaign_id, count=added)
+            log.info(
+                "leads_added", campaign_id=campaign_id, count=added, skipped=skipped
+            )
             return added
 
     # ========== Bot Management ==========
@@ -451,6 +941,16 @@ class PredictiveDialer:
         async with self.lock:
             if len(self.bots) >= self.max_bots:
                 raise ValueError(f"Maximum bot limit reached: {self.max_bots}")
+
+            # Warn when approaching bot limit (at 90% capacity)
+            current_count = len(self.bots)
+            warning_threshold = int(self.max_bots * BOT_LIMIT_WARNING_THRESHOLD)
+            if current_count >= warning_threshold:
+                log.warning(
+                    f"Approaching bot limit: {current_count + 1}/{self.max_bots} bots "
+                    f"({((current_count + 1) / self.max_bots * 100):.0f}% capacity). "
+                    f"Consider increasing MAX_BOTS environment variable."
+                )
 
             self.bot_counter += 1
             bot_id = f"bot-{self.bot_counter}"
@@ -622,6 +1122,7 @@ class PredictiveDialer:
             )
 
             if is_blocked:
+                self.stats.dnc_blocks += 1
                 log.info("dnc_blocked", phone_number=normalized, reason=reason)
                 return True
 
@@ -630,6 +1131,7 @@ class PredictiveDialer:
         except Exception as e:
             # Fail-safe: log error but don't block calls on DB errors
             # The compliance.check_number will also check DNC and has fail-safe
+            self.stats.compliance_errors += 1
             log.error(f"Error checking DNC for {normalized}: {e}")
             return False
 
@@ -708,6 +1210,7 @@ class PredictiveDialer:
         calls_last_hour = sum(1 for ts, _ in history if ts > hour_ago)
         max_hourly = campaign.max_calls_per_hour_per_number
         if calls_last_hour >= max_hourly:
+            self.stats.frequency_violations += 1
             return False, f"Exceeded hourly limit ({calls_last_hour}/{max_hourly})"
 
         # Count calls today (midnight to now in local time)
@@ -720,6 +1223,7 @@ class PredictiveDialer:
         calls_today = sum(1 for ts, _ in history if ts > today_start)
         max_daily = campaign.max_calls_per_day_per_number
         if calls_today >= max_daily:
+            self.stats.frequency_violations += 1
             return False, f"Exceeded daily limit ({calls_today}/{max_daily})"
 
         return True, "OK"
@@ -749,11 +1253,13 @@ class PredictiveDialer:
             local_time = datetime.now(tz).time()
 
             if local_time < CALLING_HOURS_START:
+                self.stats.timezone_violations += 1
                 return (
                     False,
                     f"Before calling hours (local time: {local_time.strftime('%I:%M %p')}, starts at 8:00 AM)",
                 )
             if local_time > CALLING_HOURS_END:
+                self.stats.timezone_violations += 1
                 return (
                     False,
                     f"After calling hours (local time: {local_time.strftime('%I:%M %p')}, ends at 9:00 PM)",
@@ -761,6 +1267,7 @@ class PredictiveDialer:
 
             return True, "OK"
         except Exception as e:
+            self.stats.compliance_errors += 1
             log.warning(f"Timezone check failed for {phone}: {e}, allowing call")
             return True, "OK"
 
@@ -786,6 +1293,9 @@ class PredictiveDialer:
         """
         Re-queue a lead for later retry with updated attempt count.
 
+        Uses a separate delayed_leads queue to track leads in cooldown.
+        Leads are not popped from the delayed queue until their cooldown expires.
+
         Args:
             lead: Lead to re-queue
             reason: Reason for re-queue (for logging)
@@ -794,16 +1304,19 @@ class PredictiveDialer:
         lead.last_attempt = datetime.now()
 
         if lead.attempts < self.max_retry_attempts:
-            # Re-add to queue with same priority
+            # Calculate when this lead can be dialed again
+            cooldown = self._get_retry_cooldown(lead.attempts)
+            lead.next_attempt_time = time.time() + cooldown
+
+            # Add to delayed_leads queue (min-heap by next_attempt_time)
             self._lead_counter += 1
             heapq.heappush(
-                self.lead_queues[lead.campaign_id],
-                (-lead.priority, self._lead_counter, lead),
+                self.delayed_leads,
+                (lead.next_attempt_time, self._lead_counter, lead),
             )
-            cooldown = self._get_retry_cooldown(lead.attempts)
             log.info(
-                f"Re-queued lead {lead.lead_id} for retry #{lead.attempts} "
-                f"(reason: {reason}, cooldown: {cooldown}s)"
+                f"Re-queued lead {lead.lead_id} to delayed queue for retry #{lead.attempts} "
+                f"(reason: {reason}, cooldown: {cooldown}s, next_attempt: {datetime.fromtimestamp(lead.next_attempt_time).isoformat()})"
             )
         else:
             log.warning(
@@ -814,7 +1327,9 @@ class PredictiveDialer:
     def _cleanup_bot_after_block(self, bot: "BotInstance"):
         """Clean up bot state after a blocked call attempt."""
         if bot.current_lead:
-            self.leads_in_progress.discard(bot.current_lead.lead_id)
+            lead_id = bot.current_lead.lead_id
+            self.leads_in_progress.discard(lead_id)
+            self._leads_in_progress_timestamps.pop(lead_id, None)  # Clean up timestamp
             # Decrement campaign concurrency if we incremented it
             campaign_id = bot.current_lead.campaign_id
             if campaign_id in self.campaign_concurrency:
@@ -870,17 +1385,44 @@ class PredictiveDialer:
 
     async def get_stats(self) -> Dict[str, Any]:
         """
-        Get real-time dialer statistics
+        Get real-time dialer statistics with caching.
+
+        Uses StatsCache for O(1) retrieval when data hasn't changed.
+        Cache is invalidated when:
+        - TTL expires (5 seconds)
+        - Key counters change (total_calls, successful_calls, failed_calls, bot_count, bots_crashed)
 
         Returns:
-            Statistics dictionary
+            Statistics dictionary with last_updated timestamp
         """
+        # Quick check without lock - if cache is fresh, return it
+        bot_count = len(self.bots)
+        campaign_count = len(self.campaigns)
+
+        if not self.stats_cache.needs_refresh(self.stats, bot_count, campaign_count):
+            # Return cached data with updated last_updated timestamp
+            cached = self.stats_cache.data.copy()
+            cached["last_updated"] = self.stats_cache.last_updated
+            return cached
+
+        # Cache needs refresh - calculate stats (O(n) operation)
         async with self.lock:
-            # Count bot states
+            # Double-check after acquiring lock
+            bot_count = len(self.bots)
+            campaign_count = len(self.campaigns)
+
+            if not self.stats_cache.needs_refresh(
+                self.stats, bot_count, campaign_count
+            ):
+                cached = self.stats_cache.data.copy()
+                cached["last_updated"] = self.stats_cache.last_updated
+                return cached
+
+            # Count bot states - O(n) over bots
             idle_bots = sum(
                 1 for bot in self.bots.values() if bot.state == BotState.IDLE
             )
-            active_bots = len(self.bots) - idle_bots
+            active_bots = bot_count - idle_bots
             active_calls = sum(
                 1
                 for bot in self.bots.values()
@@ -889,12 +1431,8 @@ class PredictiveDialer:
 
             # Calculate calls per hour (based on last hour)
             current_time = time.time()
-            recent_calls = [
-                ts
-                for ts in self.call_timestamps
-                if current_time - ts < 3600  # Last hour
-            ]
-            calls_per_hour = len(recent_calls)
+            hour_ago = current_time - 3600
+            calls_per_hour = sum(1 for ts in self.call_timestamps if ts > hour_ago)
 
             # Calculate conversion rate
             total_calls = self.stats.total_calls_today
@@ -910,7 +1448,15 @@ class PredictiveDialer:
                 else 0.0
             )
 
-            # Update stats
+            # Count running campaigns - O(n) over campaigns
+            campaigns_running = sum(
+                1 for c in self.campaigns.values() if c.state == CampaignState.RUNNING
+            )
+
+            # Count leads in queue - O(n) over lead queues
+            leads_in_queue = sum(len(h) for h in self.lead_queues.values())
+
+            # Update internal stats object
             self.stats.active_bots = active_bots
             self.stats.idle_bots = idle_bots
             self.stats.active_calls = active_calls
@@ -919,11 +1465,11 @@ class PredictiveDialer:
             self.stats.average_call_duration = avg_duration
             self.stats.timestamp = datetime.now()
 
-            # Return as dictionary
-            return {
+            # Build stats dictionary
+            stats_data = {
                 "active_bots": active_bots,
                 "idle_bots": idle_bots,
-                "total_bots": len(self.bots),
+                "total_bots": bot_count,
                 "active_calls": active_calls,
                 "calls_per_hour": calls_per_hour,
                 "total_calls_today": total_calls,
@@ -933,15 +1479,20 @@ class PredictiveDialer:
                 "average_call_duration": avg_duration,
                 "bots_crashed": self.stats.bots_crashed,
                 "ratio": self.ratio,
-                "campaigns_running": sum(
-                    1
-                    for c in self.campaigns.values()
-                    if c.state == CampaignState.RUNNING
-                ),
-                "leads_in_queue": sum(len(h) for h in self.lead_queues.values()),
+                "campaigns_running": campaigns_running,
+                "leads_in_queue": leads_in_queue,
+                "leads_in_cooldown": len(self.delayed_leads),
                 "leads_in_progress": len(self.leads_in_progress),
                 "timestamp": self.stats.timestamp.isoformat(),
             }
+
+            # Update cache
+            self.stats_cache.data = stats_data.copy()
+            self.stats_cache.update_snapshot(self.stats, bot_count, campaign_count)
+
+            # Add last_updated to returned data
+            stats_data["last_updated"] = self.stats_cache.last_updated
+            return stats_data
 
     # ========== Core Dialing Logic ==========
 
@@ -962,6 +1513,9 @@ class PredictiveDialer:
                 # This prevents synchronized polling that causes thundering herd
                 jitter = random.uniform(-0.1, 0.1)
                 await asyncio.sleep(0.5 + jitter)
+
+                # Promote ready leads from delayed_leads queue to main queues
+                self._promote_ready_leads()
 
                 # Calculate how many lines should be dialing
                 lines_needed = self._calculate_lines_needed()
@@ -993,6 +1547,8 @@ class PredictiveDialer:
         """
         Dispatch leads to idle bots with campaign concurrency enforcement.
 
+        Uses fine-grained locking for shared state modifications.
+
         Args:
             count: Number of leads to dispatch
         """
@@ -1010,7 +1566,7 @@ class PredictiveDialer:
                 if dispatched >= count:
                     break
 
-                # GROK FIX: Double-check state inside the loop to prevent race conditions
+                # Double-check state inside the loop to prevent race conditions
                 # State may have changed since we built the idle_bots list
                 if bot.state != BotState.IDLE:
                     continue
@@ -1023,39 +1579,100 @@ class PredictiveDialer:
                 if not campaign or campaign.state != CampaignState.RUNNING:
                     continue
 
-                # CHECK CAMPAIGN CONCURRENCY LIMIT
-                current_concurrent = self.campaign_concurrency.get(campaign_id, 0)
-                max_concurrent = campaign.max_concurrent_calls
-                if current_concurrent >= max_concurrent:
-                    log.debug(
-                        f"Campaign {campaign_id} at concurrency limit "
-                        f"({current_concurrent}/{max_concurrent}), skipping bot {bot.bot_id}"
-                    )
-                    continue
+                # CHECK CAMPAIGN CONCURRENCY LIMIT (read under shared lock)
+                async with self._shared_state_lock:
+                    current_concurrent = self.campaign_concurrency.get(campaign_id, 0)
+                    max_concurrent = campaign.max_concurrent_calls
+                    if current_concurrent >= max_concurrent:
+                        log.debug(
+                            f"Campaign {campaign_id} at concurrency limit "
+                            f"({current_concurrent}/{max_concurrent}), skipping bot {bot.bot_id}"
+                        )
+                        continue
 
-                # Get next lead from queue for this bot's campaign
-                lead = self._get_next_lead(campaign_id)
+                    # Get next lead from queue for this bot's campaign
+                    lead = self._get_next_lead(campaign_id)
 
-                if lead:
-                    bot.current_lead = lead
-                    bot.state = BotState.DIALING
-                    self.leads_in_progress.add(lead.lead_id)
-                    self.campaign_concurrency[campaign_id] += 1  # INCREMENT CONCURRENCY
-                    dispatched += 1
-                    log.debug(
-                        f"Dispatched lead {lead.lead_id} to bot {bot.bot_id} "
-                        f"(campaign concurrency: {current_concurrent + 1}/{max_concurrent})"
-                    )
+                    if lead:
+                        # Atomic state transition and shared state update
+                        bot.current_lead = lead
+                        bot.state = BotState.DIALING
+                        self.leads_in_progress.add(lead.lead_id)
+                        # Track timestamp for stale lead detection
+                        self._leads_in_progress_timestamps[lead.lead_id] = time.time()
+                        # Persist to DB for crash recovery
+                        self._persist_lead_dialing(lead, bot.bot_id)
+                        self.campaign_concurrency[campaign_id] += (
+                            1  # INCREMENT CONCURRENCY
+                        )
+                        dispatched += 1
+                        log.debug(
+                            f"Dispatched lead {lead.lead_id} to bot {bot.bot_id} "
+                            f"(campaign concurrency: {current_concurrent + 1}/{max_concurrent})"
+                        )
+
+    def _promote_ready_leads(self) -> int:
+        """
+        Move leads from delayed_leads queue to main lead_queues when their cooldown expires.
+
+        This is called every dialer loop cycle to ensure leads in cooldown are
+        re-queued at the appropriate time without repeatedly scanning the main queue.
+
+        Returns:
+            Number of leads promoted
+        """
+        now = time.time()
+        promoted = 0
+
+        # Pop leads from delayed_leads that are ready (next_attempt_time <= now)
+        while self.delayed_leads:
+            # Peek at the next lead without removing it
+            next_attempt_time, counter, lead = self.delayed_leads[0]
+
+            if next_attempt_time > now:
+                # Lead is not ready yet, stop processing
+                break
+
+            # Pop the lead - its cooldown has expired
+            heapq.heappop(self.delayed_leads)
+
+            # Skip if already in progress (shouldn't happen but be safe)
+            if lead.lead_id in self.leads_in_progress:
+                log.debug(
+                    f"Skipping promotion of lead {lead.lead_id} - already in progress"
+                )
+                continue
+
+            # Check if lead exceeded max retry attempts (shouldn't be in delayed queue but be safe)
+            if lead.attempts >= self.max_retry_attempts:
+                log.debug(
+                    f"Lead {lead.lead_id} exceeded max attempts ({lead.attempts}), not promoting"
+                )
+                continue
+
+            # Move to main lead queue for the campaign
+            self._lead_counter += 1
+            heapq.heappush(
+                self.lead_queues[lead.campaign_id],
+                (-lead.priority, self._lead_counter, lead),
+            )
+            promoted += 1
+            log.debug(
+                f"Promoted lead {lead.lead_id} from delayed queue to main queue "
+                f"(attempt #{lead.attempts})"
+            )
+
+        if promoted > 0:
+            log.info(f"Promoted {promoted} lead(s) from delayed queue to main queues")
+
+        return promoted
 
     def _get_next_lead(self, campaign_id: str) -> Optional[Lead]:
         """
-        Get next lead for a campaign from priority queue with retry awareness.
+        Get next lead for a campaign from priority queue.
 
-        Implements:
-        - Skip leads already in progress
-        - Respect exponential backoff cooldown for retries
-        - Skip leads that exceeded max retry attempts
-        - Re-queue leads in cooldown for later processing
+        Cooldown handling is now done by _promote_ready_leads, so this method
+        only needs to check for leads in progress and max retry attempts.
 
         Args:
             campaign_id: Campaign identifier
@@ -1067,8 +1684,6 @@ class PredictiveDialer:
         if not heap:
             return None
 
-        now = datetime.now()
-        skipped_for_cooldown: List[Tuple[int, int, Lead]] = []
         result = None
 
         # Pop leads until we find an eligible one
@@ -1086,22 +1701,9 @@ class PredictiveDialer:
                 )
                 continue
 
-            # Check if lead is in retry cooldown
-            if lead.last_attempt and lead.attempts > 0:
-                cooldown = self._get_retry_cooldown(lead.attempts - 1)
-                time_since_last = (now - lead.last_attempt).total_seconds()
-                if time_since_last < cooldown:
-                    # Still in cooldown, save for re-queue
-                    skipped_for_cooldown.append((neg_priority, counter, lead))
-                    continue
-
             # Found an eligible lead
             result = lead
             break
-
-        # Re-queue leads that were skipped due to cooldown
-        for item in skipped_for_cooldown:
-            heapq.heappush(heap, item)
 
         return result
 
@@ -1383,27 +1985,39 @@ class PredictiveDialer:
         """
         Wrap up after call completion with disposition-aware delays.
 
+        Thread-safe cleanup with proper locking for shared state.
+
         Args:
             bot: Bot instance
             call_disposition: Call outcome (answered, no_answer, busy, voicemail, failed)
         """
         try:
-            # Clean up and decrement campaign concurrency
-            if bot.current_lead:
-                campaign_id = bot.current_lead.campaign_id
-                self.leads_in_progress.discard(bot.current_lead.lead_id)
-
-                # DECREMENT CAMPAIGN CONCURRENCY
-                if campaign_id in self.campaign_concurrency:
-                    self.campaign_concurrency[campaign_id] = max(
-                        0, self.campaign_concurrency[campaign_id] - 1
+            # Clean up and decrement campaign concurrency with lock
+            async with self._shared_state_lock:
+                if bot.current_lead:
+                    campaign_id = bot.current_lead.campaign_id
+                    self.leads_in_progress.discard(bot.current_lead.lead_id)
+                    # Also remove from timestamps tracking
+                    self._leads_in_progress_timestamps.pop(
+                        bot.current_lead.lead_id, None
                     )
 
-                # Handle retry for failed calls
-                if call_disposition in ("no_answer", "busy", "failed"):
-                    self._requeue_lead_with_backoff(bot.current_lead, call_disposition)
+                    # Persist completion to DB for crash recovery
+                    self._persist_lead_completed(bot.current_lead, call_disposition)
 
-                bot.current_lead = None
+                    # DECREMENT CAMPAIGN CONCURRENCY
+                    if campaign_id in self.campaign_concurrency:
+                        self.campaign_concurrency[campaign_id] = max(
+                            0, self.campaign_concurrency[campaign_id] - 1
+                        )
+
+                    # Handle retry for failed calls
+                    if call_disposition in ("no_answer", "busy", "failed"):
+                        self._requeue_lead_with_backoff(
+                            bot.current_lead, call_disposition
+                        )
+
+                    bot.current_lead = None
 
             bot.channel_id = None
 
@@ -1432,7 +2046,9 @@ class PredictiveDialer:
 
     async def _handle_bot_error(self, bot: BotInstance):
         """
-        Handle bot error state and attempt recovery
+        Handle bot error state and attempt recovery.
+
+        Thread-safe cleanup with proper locking for shared state.
 
         Args:
             bot: Bot instance
@@ -1443,17 +2059,22 @@ class PredictiveDialer:
 
             log.warning(f"Bot {bot.bot_id} crashed (count: {bot.crash_count})")
 
-            # Clean up current lead
-            if bot.current_lead:
-                self.leads_in_progress.discard(bot.current_lead.lead_id)
-                # Re-queue lead using O(log n) heappush
-                lead = bot.current_lead
-                self._lead_counter += 1
-                heapq.heappush(
-                    self.lead_queues[lead.campaign_id],
-                    (-lead.priority, self._lead_counter, lead),
-                )
-                bot.current_lead = None
+            # Clean up current lead with lock
+            async with self._shared_state_lock:
+                if bot.current_lead:
+                    self.leads_in_progress.discard(bot.current_lead.lead_id)
+                    # Also remove from timestamps tracking
+                    self._leads_in_progress_timestamps.pop(
+                        bot.current_lead.lead_id, None
+                    )
+                    # Re-queue lead using O(log n) heappush
+                    lead = bot.current_lead
+                    self._lead_counter += 1
+                    heapq.heappush(
+                        self.lead_queues[lead.campaign_id],
+                        (-lead.priority, self._lead_counter, lead),
+                    )
+                    bot.current_lead = None
 
             # Hangup any active channel
             if bot.channel_id and self.telephony_manager:
@@ -1537,51 +2158,59 @@ class PredictiveDialer:
                     active_call_sids = set()
 
                 # Check for stuck bots and sync state with SignalWire
-                for bot in self.bots.values():
-                    time_since_activity = (
-                        current_time - bot.last_activity
-                    ).total_seconds()
+                # Use lock for atomic bot state transitions
+                async with self._shared_state_lock:
+                    for bot in self.bots.values():
+                        time_since_activity = (
+                            current_time - bot.last_activity
+                        ).total_seconds()
 
-                    # If bot is in a call state, check if its call is still active in SignalWire
-                    if bot.state in [
-                        BotState.TALKING,
-                        BotState.RINGING,
-                        BotState.DIALING,
-                    ]:
-                        bot_call_sid = bot.channel_id  # This is the SignalWire call_sid
+                        # If bot is in a call state, check if its call is still active in SignalWire
+                        if bot.state in [
+                            BotState.TALKING,
+                            BotState.RINGING,
+                            BotState.DIALING,
+                        ]:
+                            bot_call_sid = (
+                                bot.channel_id
+                            )  # This is the SignalWire call_sid
 
-                        # Check if bot's specific call is still in SignalWire's active calls
-                        call_still_active = (
-                            bot_call_sid and bot_call_sid in active_call_sids
-                        )
-
-                        # If we got active calls from SignalWire and bot's call is NOT in the list,
-                        # the call has ended - reset the bot immediately
-                        if active_call_sids and bot_call_sid and not call_still_active:
-                            log.info(
-                                f"Bot {bot.bot_id} call {bot_call_sid} not in SignalWire active calls, "
-                                f"resetting to WRAPUP (state was {bot.state.value})"
+                            # Check if bot's specific call is still in SignalWire's active calls
+                            call_still_active = (
+                                bot_call_sid and bot_call_sid in active_call_sids
                             )
-                            # Use proper wrapup to decrement counters
-                            bot.state = BotState.WRAPUP
-                            bot.last_activity = datetime.now()
 
-                        # Fallback: If no call_sid or SignalWire API failed, use time-based detection
-                        # Reset after 30 seconds of no activity (calls should update last_activity frequently)
-                        elif time_since_activity > 30 and not call_still_active:
+                            # If we got active calls from SignalWire and bot's call is NOT in the list,
+                            # the call has ended - reset the bot immediately
+                            if (
+                                active_call_sids
+                                and bot_call_sid
+                                and not call_still_active
+                            ):
+                                log.info(
+                                    f"Bot {bot.bot_id} call {bot_call_sid} not in SignalWire active calls, "
+                                    f"resetting to WRAPUP (state was {bot.state.value})"
+                                )
+                                # Use proper wrapup to decrement counters (atomic state transition)
+                                bot.state = BotState.WRAPUP
+                                bot.last_activity = datetime.now()
+
+                            # Fallback: If no call_sid or SignalWire API failed, use time-based detection
+                            # Reset after 30 seconds of no activity (calls should update last_activity frequently)
+                            elif time_since_activity > 30 and not call_still_active:
+                                log.warning(
+                                    f"Bot {bot.bot_id} stuck in {bot.state.value} for {time_since_activity:.0f}s "
+                                    f"with no SignalWire activity, resetting to WRAPUP"
+                                )
+                                bot.state = BotState.WRAPUP
+                                bot.last_activity = datetime.now()
+
+                        # If bot hasn't had activity in 5 minutes in any state, force reset
+                        elif time_since_activity > 300:
                             log.warning(
-                                f"Bot {bot.bot_id} stuck in {bot.state.value} for {time_since_activity:.0f}s "
-                                f"with no SignalWire activity, resetting to WRAPUP"
+                                f"Bot {bot.bot_id} inactive for {time_since_activity:.0f}s, resetting"
                             )
-                            bot.state = BotState.WRAPUP
-                            bot.last_activity = datetime.now()
-
-                    # If bot hasn't had activity in 5 minutes in any state, force reset
-                    elif time_since_activity > 300:
-                        log.warning(
-                            f"Bot {bot.bot_id} inactive for {time_since_activity:.0f}s, resetting"
-                        )
-                        bot.state = BotState.ERROR
+                            bot.state = BotState.ERROR
 
                 # Log summary stats
                 talking = sum(
@@ -1676,29 +2305,33 @@ class PredictiveDialer:
         # Step 4: Force hangup any remaining active calls
         log.info("Step 4/6: Force hanging up remaining calls...")
         hangup_count = 0
-        for bot in list(self.bots.values()):
-            if bot.state in [BotState.TALKING, BotState.RINGING, BotState.DIALING]:
-                if bot.channel_id and self.telephony_manager:
-                    try:
-                        log.info(
-                            f"Force hanging up call for bot {bot.bot_id} (channel: {bot.channel_id})"
+        async with self._shared_state_lock:
+            for bot in list(self.bots.values()):
+                if bot.state in [BotState.TALKING, BotState.RINGING, BotState.DIALING]:
+                    if bot.channel_id and self.telephony_manager:
+                        try:
+                            log.info(
+                                f"Force hanging up call for bot {bot.bot_id} (channel: {bot.channel_id})"
+                            )
+                            await self.telephony_manager.hangup(bot.channel_id)
+                            hangup_count += 1
+                        except Exception as e:
+                            log.error(f"Error hanging up channel {bot.channel_id}: {e}")
+                    bot.state = BotState.IDLE
+                    bot.channel_id = None
+                    if bot.current_lead:
+                        self.leads_in_progress.discard(bot.current_lead.lead_id)
+                        self._leads_in_progress_timestamps.pop(
+                            bot.current_lead.lead_id, None
                         )
-                        await self.telephony_manager.hangup(bot.channel_id)
-                        hangup_count += 1
-                    except Exception as e:
-                        log.error(f"Error hanging up channel {bot.channel_id}: {e}")
-                bot.state = BotState.IDLE
-                bot.channel_id = None
-                if bot.current_lead:
-                    self.leads_in_progress.discard(bot.current_lead.lead_id)
-                    bot.current_lead = None
+                        bot.current_lead = None
 
         if hangup_count > 0:
             log.info(f"Force hung up {hangup_count} call(s)")
 
         # Step 5: Cancel background tasks
         log.info("Step 5/6: Cancelling background tasks...")
-        tasks = [self.dialer_task, self.stats_task, self.monitor_task]
+        tasks = [self.dialer_task, self.stats_task, self.monitor_task, getattr(self, 'db_sync_task', None)]
         tasks_to_cancel = [t for t in tasks if t and not t.done()]
 
         for task in tasks_to_cancel:
@@ -1749,11 +2382,14 @@ def register_call_status_callback(call_sid: str, callback_data: Dict[str, Any]) 
     log.debug(f"Registered callback for call {call_sid}: {callback_data}")
 
 
-def handle_call_status_update(call_sid: str, status: str, duration: int = 0) -> None:
+async def handle_call_status_update(
+    call_sid: str, status: str, duration: int = 0
+) -> None:
     """
     Handle external call status update from webhook.
 
     Called by /voice/status webhook to update dialer state in real-time.
+    Thread-safe with proper locking for shared state updates.
 
     Args:
         call_sid: SignalWire call SID
@@ -1778,18 +2414,20 @@ def handle_call_status_update(call_sid: str, status: str, duration: int = 0) -> 
 
     bot = _dialer.bots[bot_id]
 
-    # Map SignalWire status to bot state
+    # Map SignalWire status to bot state with atomic state transitions
     if status == "ringing":
-        if bot.state == BotState.DIALING:
-            bot.state = BotState.RINGING
-            bot.last_activity = datetime.now()
-            log.info(f"Bot {bot_id} state updated to RINGING (call {call_sid})")
+        async with _dialer._shared_state_lock:
+            if bot.state == BotState.DIALING:
+                bot.state = BotState.RINGING
+                bot.last_activity = datetime.now()
+                log.info(f"Bot {bot_id} state updated to RINGING (call {call_sid})")
 
     elif status == "in-progress":
-        if bot.state in [BotState.DIALING, BotState.RINGING]:
-            bot.state = BotState.TALKING
-            bot.last_activity = datetime.now()
-            log.info(f"Bot {bot_id} state updated to TALKING (call {call_sid})")
+        async with _dialer._shared_state_lock:
+            if bot.state in [BotState.DIALING, BotState.RINGING]:
+                bot.state = BotState.TALKING
+                bot.last_activity = datetime.now()
+                log.info(f"Bot {bot_id} state updated to TALKING (call {call_sid})")
 
     elif status in ("completed", "busy", "failed", "no-answer"):
         log.info(
@@ -1814,18 +2452,24 @@ def handle_call_status_update(call_sid: str, status: str, duration: int = 0) -> 
 
         # Immediately decrement campaign concurrency to prevent counter leak
         # This is critical - don't wait for bot worker loop
-        if bot.current_lead:
-            campaign_id = bot.current_lead.campaign_id
-            if campaign_id in _dialer.campaign_concurrency:
-                _dialer.campaign_concurrency[campaign_id] = max(
-                    0, _dialer.campaign_concurrency[campaign_id] - 1
-                )
-                log.debug(
-                    f"Decremented campaign {campaign_id} concurrency to {_dialer.campaign_concurrency[campaign_id]}"
-                )
+        # Use lock to prevent race conditions
+        async with _dialer._shared_state_lock:
+            if bot.current_lead:
+                campaign_id = bot.current_lead.campaign_id
+                if campaign_id in _dialer.campaign_concurrency:
+                    _dialer.campaign_concurrency[campaign_id] = max(
+                        0, _dialer.campaign_concurrency[campaign_id] - 1
+                    )
+                    log.debug(
+                        f"Decremented campaign {campaign_id} concurrency to {_dialer.campaign_concurrency[campaign_id]}"
+                    )
 
-            # Remove from leads_in_progress
-            _dialer.leads_in_progress.discard(bot.current_lead.lead_id)
+                # Remove from leads_in_progress
+                _dialer.leads_in_progress.discard(bot.current_lead.lead_id)
+                # Also remove from timestamps tracking
+                _dialer._leads_in_progress_timestamps.pop(
+                    bot.current_lead.lead_id, None
+                )
 
         # Trigger wrapup (will be picked up by bot worker loop for final cleanup)
         bot.state = BotState.WRAPUP
@@ -1843,12 +2487,14 @@ def get_dialer() -> PredictiveDialer:
     return _dialer
 
 
-async def init_dialer(max_bots: int = 20, min_bots: int = 1) -> PredictiveDialer:
+async def init_dialer(
+    max_bots: int = DEFAULT_MAX_BOTS, min_bots: int = 1
+) -> PredictiveDialer:
     """
     Initialize dialer singleton
 
     Args:
-        max_bots: Maximum concurrent bots (1-20)
+        max_bots: Maximum concurrent bots (1-1000, default from MAX_BOTS env var or 100)
         min_bots: Minimum concurrent bots
 
     Returns:

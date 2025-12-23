@@ -5,13 +5,21 @@ This module handles incoming webhook requests from SignalWire for voice calls,
 including outbound call connections, call status updates, and AMD callbacks.
 
 Emits real-time events for dashboard updates via the event broadcaster.
+
+Security Features:
+- HMAC-SHA256 signature validation for generic webhooks
+- SignalWire-specific signature validation (HMAC-SHA1)
+- Rate limiting per IP address
+- Comprehensive authentication failure logging
 """
 
 import base64
 import hashlib
 import hmac
 import logging
+import os
 import time
+from collections import defaultdict
 from typing import Dict, Any, Optional
 from urllib.parse import quote
 
@@ -30,6 +38,282 @@ logger = logging.getLogger(__name__)
 
 # SignalWire SLA threshold in milliseconds
 WEBHOOK_SLA_MS = 200
+
+# =============================================================================
+# Rate Limiting Configuration
+# =============================================================================
+
+# Rate limit: max requests per IP within the time window
+RATE_LIMIT_MAX_REQUESTS = 100  # Max requests per window
+RATE_LIMIT_WINDOW_SECONDS = 60  # Time window in seconds
+
+# In-memory rate limiting storage (IP -> list of timestamps)
+# For production, consider using Redis for distributed rate limiting
+_rate_limit_store: Dict[str, list] = defaultdict(list)
+
+
+# =============================================================================
+# Webhook Secret Configuration
+# =============================================================================
+
+
+def get_webhook_secret() -> Optional[str]:
+    """
+    Get the webhook secret from environment variable.
+
+    Returns:
+        The WEBHOOK_SECRET value or None if not configured.
+    """
+    return os.environ.get("WEBHOOK_SECRET", "").strip() or None
+
+
+# =============================================================================
+# Rate Limiting Functions
+# =============================================================================
+
+
+def _get_client_ip(request: Request) -> str:
+    """
+    Extract the real client IP address from the request.
+
+    Handles X-Forwarded-For header for requests behind reverse proxies.
+
+    Args:
+        request: FastAPI Request object
+
+    Returns:
+        Client IP address string
+    """
+    forwarded_for = request.headers.get("X-Forwarded-For", "")
+    if forwarded_for:
+        # X-Forwarded-For can contain multiple IPs, take the first (original client)
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(client_ip: str) -> bool:
+    """
+    Check if the client IP has exceeded the rate limit.
+
+    Uses a sliding window algorithm to track requests.
+
+    Args:
+        client_ip: The client's IP address
+
+    Returns:
+        True if rate limit exceeded, False otherwise
+    """
+    current_time = time.time()
+    window_start = current_time - RATE_LIMIT_WINDOW_SECONDS
+
+    # Clean up old entries outside the window
+    _rate_limit_store[client_ip] = [
+        ts for ts in _rate_limit_store[client_ip] if ts > window_start
+    ]
+
+    # Check if limit exceeded
+    if len(_rate_limit_store[client_ip]) >= RATE_LIMIT_MAX_REQUESTS:
+        return True
+
+    # Record this request
+    _rate_limit_store[client_ip].append(current_time)
+    return False
+
+
+def _cleanup_rate_limit_store():
+    """
+    Periodically clean up stale entries from the rate limit store.
+
+    Call this periodically (e.g., every few minutes) to prevent memory growth.
+    """
+    current_time = time.time()
+    window_start = current_time - RATE_LIMIT_WINDOW_SECONDS
+
+    stale_ips = []
+    for ip, timestamps in _rate_limit_store.items():
+        # Remove old timestamps
+        _rate_limit_store[ip] = [ts for ts in timestamps if ts > window_start]
+        # Mark empty entries for removal
+        if not _rate_limit_store[ip]:
+            stale_ips.append(ip)
+
+    # Remove empty entries
+    for ip in stale_ips:
+        del _rate_limit_store[ip]
+
+
+# =============================================================================
+# HMAC-SHA256 Signature Validation (Generic Webhooks)
+# =============================================================================
+
+
+def validate_hmac_sha256_signature(
+    body: bytes,
+    signature: str,
+    secret: str,
+) -> bool:
+    """
+    Validate webhook signature using HMAC-SHA256.
+
+    Supports multiple signature formats:
+    - Raw hex: abcd1234...
+    - Prefixed: sha256=abcd1234...
+
+    Args:
+        body: Raw request body bytes
+        signature: The signature from the request header
+        secret: The webhook secret key
+
+    Returns:
+        True if signature is valid, False otherwise
+    """
+    if not signature or not secret:
+        return False
+
+    # Remove 'sha256=' prefix if present (GitHub style)
+    if signature.lower().startswith("sha256="):
+        signature = signature[7:]
+
+    # Compute expected signature
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        body,
+        hashlib.sha256,
+    ).hexdigest()
+
+    # Constant-time comparison to prevent timing attacks
+    return hmac.compare_digest(signature.lower(), expected.lower())
+
+
+async def verify_webhook_auth(request: Request) -> None:
+    """
+    FastAPI dependency for generic webhook authentication.
+
+    Performs:
+    1. Rate limiting check
+    2. HMAC-SHA256 signature validation using X-Signature or X-Hub-Signature header
+
+    Uses WEBHOOK_SECRET from environment for signature validation.
+
+    Args:
+        request: FastAPI Request object
+
+    Raises:
+        HTTPException: 429 if rate limited, 401 if authentication fails
+    """
+    client_ip = _get_client_ip(request)
+    path = request.url.path
+
+    # Check rate limit first
+    if _check_rate_limit(client_ip):
+        logger.warning(f"Webhook rate limit exceeded - IP: {client_ip}, Path: {path}")
+        raise HTTPException(
+            status_code=429,
+            detail="Too Many Requests: Rate limit exceeded",
+        )
+
+    # Get webhook secret
+    webhook_secret = get_webhook_secret()
+
+    # Skip signature validation if no secret configured (development mode)
+    if not webhook_secret:
+        logger.debug(
+            "Webhook signature validation skipped - WEBHOOK_SECRET not configured"
+        )
+        return
+
+    # Get signature from headers (check multiple common header names)
+    signature = (
+        request.headers.get("X-Signature")
+        or request.headers.get("X-Hub-Signature-256")  # GitHub style
+        or request.headers.get("X-Hub-Signature")
+        or request.headers.get("X-Webhook-Signature")
+    )
+
+    if not signature:
+        logger.warning(
+            f"Webhook authentication failed - Missing signature header, "
+            f"IP: {client_ip}, Path: {path}"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Missing signature header",
+        )
+
+    # Read request body for signature validation
+    body = await request.body()
+
+    # Validate signature
+    if not validate_hmac_sha256_signature(body, signature, webhook_secret):
+        logger.warning(
+            f"Webhook authentication failed - Invalid signature, "
+            f"IP: {client_ip}, Path: {path}, "
+            f"Signature: {signature[:20]}..."
+            if len(signature) > 20
+            else f"Signature: {signature}"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Invalid signature",
+        )
+
+    logger.debug(f"Webhook authentication successful - IP: {client_ip}, Path: {path}")
+
+
+async def verify_webhook_auth_optional(request: Request) -> Optional[str]:
+    """
+    Optional webhook authentication that returns status instead of raising.
+
+    Useful for endpoints that need to handle authentication failures gracefully.
+
+    Args:
+        request: FastAPI Request object
+
+    Returns:
+        None if authentication successful, error message string otherwise
+    """
+    client_ip = _get_client_ip(request)
+    path = request.url.path
+
+    # Check rate limit first
+    if _check_rate_limit(client_ip):
+        logger.warning(f"Webhook rate limit exceeded - IP: {client_ip}, Path: {path}")
+        return "Rate limit exceeded"
+
+    # Get webhook secret
+    webhook_secret = get_webhook_secret()
+
+    # Skip signature validation if no secret configured
+    if not webhook_secret:
+        return None
+
+    # Get signature from headers
+    signature = (
+        request.headers.get("X-Signature")
+        or request.headers.get("X-Hub-Signature-256")
+        or request.headers.get("X-Hub-Signature")
+        or request.headers.get("X-Webhook-Signature")
+    )
+
+    if not signature:
+        logger.warning(
+            f"Webhook authentication failed - Missing signature header, "
+            f"IP: {client_ip}, Path: {path}"
+        )
+        return "Missing signature header"
+
+    # Read request body for signature validation
+    body = await request.body()
+
+    # Validate signature
+    if not validate_hmac_sha256_signature(body, signature, webhook_secret):
+        logger.warning(
+            f"Webhook authentication failed - Invalid signature, "
+            f"IP: {client_ip}, Path: {path}"
+        )
+        return "Invalid signature"
+
+    return None
 
 
 # =============================================================================
@@ -144,17 +428,33 @@ async def verify_webhook_signature(request: Request) -> Optional[Response]:
     Verify SignalWire webhook signature and return error response if invalid.
 
     This function should be called at the start of each webhook handler.
+    Includes rate limiting and comprehensive authentication failure logging.
+
     If signature validation is disabled in config, returns None (allows request).
-    If signature is invalid, returns a 403 Forbidden response.
 
     Args:
         request: FastAPI Request object
 
     Returns:
         None if signature is valid or validation disabled,
-        Response with 403 status if signature is invalid
+        Response with 429 status if rate limited,
+        Response with 401 status if signature is invalid
     """
     config = get_config()
+    client_ip = _get_client_ip(request)
+    path = request.url.path
+
+    # Check rate limit first (always enforced)
+    if _check_rate_limit(client_ip):
+        logger.warning(
+            f"Webhook rate limit exceeded - IP: {client_ip}, Path: {path}, "
+            f"Limit: {RATE_LIMIT_MAX_REQUESTS}/{RATE_LIMIT_WINDOW_SECONDS}s"
+        )
+        return Response(
+            content="Too Many Requests: Rate limit exceeded",
+            status_code=429,
+            media_type="text/plain",
+        )
 
     # Skip validation if disabled (development mode)
     if not config.WEBHOOK_SIGNATURE_VALIDATION:
@@ -168,11 +468,17 @@ async def verify_webhook_signature(request: Request) -> Optional[Response]:
     if not signature:
         signature = request.headers.get("X-Twilio-Signature")
 
-    # Get client IP for logging
-    client_ip = request.client.host if request.client else "unknown"
-    forwarded_for = request.headers.get("X-Forwarded-For", "")
-    if forwarded_for:
-        client_ip = forwarded_for.split(",")[0].strip()
+    # Log missing signature
+    if not signature:
+        logger.warning(
+            f"Webhook authentication failed - Missing signature header, "
+            f"IP: {client_ip}, Path: {path}"
+        )
+        return Response(
+            content="Unauthorized: Missing signature header",
+            status_code=401,
+            media_type="text/plain",
+        )
 
     # Read and cache the body for validation
     body = await request.body()
@@ -185,35 +491,55 @@ async def verify_webhook_signature(request: Request) -> Optional[Response]:
         auth_token=config.SIGNALWIRE_TOKEN,
     ):
         logger.warning(
-            f"Invalid webhook signature from IP: {client_ip}, "
-            f"Path: {request.url.path}, "
-            f"Signature header present: {bool(signature)}"
+            f"Webhook authentication failed - Invalid signature, "
+            f"IP: {client_ip}, Path: {path}, "
+            f"Signature: {signature[:20]}..."
+            if len(signature) > 20
+            else f"Signature: {signature}"
         )
         return Response(
-            content="Forbidden: Invalid signature",
-            status_code=403,
+            content="Unauthorized: Invalid signature",
+            status_code=401,
             media_type="text/plain",
         )
 
+    logger.debug(f"Webhook signature verified - IP: {client_ip}, Path: {path}")
     return None
 
 
 async def verify_signature(request: Request) -> None:
     """
-    FastAPI dependency for webhook signature verification.
+    FastAPI dependency for webhook signature verification (SignalWire endpoints).
 
     Use with Depends() to enforce signature validation on webhook routes.
-    Raises HTTPException with 403 status if signature is invalid.
+    Includes rate limiting and comprehensive authentication failure logging.
+
+    Raises HTTPException with:
+    - 429 if rate limit exceeded
+    - 401 if signature is missing or invalid
 
     Args:
         request: FastAPI Request object
 
     Raises:
-        HTTPException: If signature validation fails
+        HTTPException: If rate limit exceeded or signature validation fails
     """
     config = get_config()
+    client_ip = _get_client_ip(request)
+    path = request.url.path
 
-    # Skip validation if disabled (development mode)
+    # Check rate limit first (always enforced)
+    if _check_rate_limit(client_ip):
+        logger.warning(
+            f"Webhook rate limit exceeded - IP: {client_ip}, Path: {path}, "
+            f"Limit: {RATE_LIMIT_MAX_REQUESTS}/{RATE_LIMIT_WINDOW_SECONDS}s"
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Too Many Requests: Rate limit exceeded",
+        )
+
+    # Skip signature validation if disabled (development mode)
     if not config.WEBHOOK_SIGNATURE_VALIDATION:
         logger.debug("Webhook signature validation disabled")
         return
@@ -225,11 +551,17 @@ async def verify_signature(request: Request) -> None:
     if not signature:
         signature = request.headers.get("X-Twilio-Signature")
 
-    # Get client IP for logging
-    client_ip = request.client.host if request.client else "unknown"
-    forwarded_for = request.headers.get("X-Forwarded-For", "")
-    if forwarded_for:
-        client_ip = forwarded_for.split(",")[0].strip()
+    # Log missing signature
+    if not signature:
+        logger.warning(
+            f"Webhook authentication failed - Missing signature header, "
+            f"IP: {client_ip}, Path: {path}, "
+            f"Headers: X-SignalWire-Signature=None, X-Twilio-Signature=None"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Missing signature header",
+        )
 
     # Read and cache the body for validation
     body = await request.body()
@@ -242,14 +574,18 @@ async def verify_signature(request: Request) -> None:
         auth_token=config.SIGNALWIRE_TOKEN,
     ):
         logger.warning(
-            f"Invalid webhook signature from IP: {client_ip}, "
-            f"Path: {request.url.path}, "
-            f"Signature header present: {bool(signature)}"
+            f"Webhook authentication failed - Invalid signature, "
+            f"IP: {client_ip}, Path: {path}, "
+            f"Signature: {signature[:20]}..."
+            if len(signature) > 20
+            else f"Signature: {signature}"
         )
         raise HTTPException(
-            status_code=403,
-            detail="Forbidden: Invalid signature",
+            status_code=401,
+            detail="Unauthorized: Invalid signature",
         )
+
+    logger.debug(f"Webhook signature verified - IP: {client_ip}, Path: {path}")
 
 
 def _format_callback_number(number: str) -> str:
@@ -370,37 +706,124 @@ async def voice_outbound(request: Request) -> Response:
             # Human answered (or AMD not triggered) - connect to bot
             logger.info(f"Human detected for call {call_sid} - connecting to bot")
 
-            # Get the host from the request to build WebSocket URL
-            host = request.headers.get("host", request.url.hostname)
+            # Check if AVR bots are enabled (use Asterisk/AudioSocket)
+            use_avr = config.USE_AVR_BOTS if hasattr(config, "USE_AVR_BOTS") else False
 
-            # Build WebSocket stream URL with parameters
-            stream_url = f"wss://{host}/media/stream/{call_sid}"
-            stream_params = []
-            if agent_id:
-                stream_params.append(f"agent_id={agent_id}")
-            if lead_name:
-                stream_params.append(f"lead_name={quote(lead_name)}")
-            if to_number:
-                stream_params.append(f"to_number={quote(to_number)}")  # For SMS
-            if lead_id:
-                stream_params.append(f"lead_id={lead_id}")  # For call history
-            # Get campaign_id from query params
-            campaign_id = query_params.get("CAMPAIGN_ID") or query_params.get(
-                "campaign_id"
-            )
-            if campaign_id:
-                stream_params.append(f"campaign_id={campaign_id}")  # For call history
-            stream_params.append("call_type=human")  # Mark as human for SMS eligibility
+            if use_avr:
+                # Route to Asterisk via SIP for AVR bot handling
+                logger.info(f"Routing call {call_sid} to Asterisk AVR bot")
 
-            if stream_params:
-                stream_url += "?" + "&".join(stream_params)
+                # Store call config for AVR bot to fetch
+                try:
+                    import httpx
 
-            # Start bidirectional media stream
-            connect = Connect()
-            connect.stream(url=stream_url)
-            response.append(connect)
+                    avr_config_url = f"{config.WEBHOOK_BASE_URL}/avr/config"
+                    config_data = {
+                        "call_id": call_sid,
+                        "agent_id": agent_id,
+                        "agent_name": f"Agent {agent_id}" if agent_id else "Default",
+                        "systemPrompt": None,  # Will be loaded from agent settings
+                        "voice": "aura-asteria-en",
+                        "temperature": 0.7,
+                    }
 
-            logger.info(f"Starting media stream for call {call_sid} at {stream_url}")
+                    # Load agent prompt if agent_id provided
+                    if agent_id:
+                        try:
+                            from utils.storage import get_db
+
+                            db = get_db()
+                            agent = db.get_agent(int(agent_id))
+                            if agent:
+                                config_data["agent_name"] = agent.get(
+                                    "name", f"Agent {agent_id}"
+                                )
+                                config_data["systemPrompt"] = agent.get("prompt")
+                                config_data["voice"] = agent.get(
+                                    "voice_model", "aura-asteria-en"
+                                )
+                                config_data["temperature"] = agent.get(
+                                    "temperature", 0.7
+                                )
+
+                                # Variable substitution
+                                if config_data["systemPrompt"]:
+                                    config_data["systemPrompt"] = config_data[
+                                        "systemPrompt"
+                                    ].replace("{{first_name}}", first_name)
+                                    config_data["systemPrompt"] = config_data[
+                                        "systemPrompt"
+                                    ].replace("{{lead_name}}", lead_name or first_name)
+                                    config_data["systemPrompt"] = config_data[
+                                        "systemPrompt"
+                                    ].replace("{{business_name}}", business_name)
+                        except Exception as e:
+                            logger.warning(f"Failed to load agent config: {e}")
+
+                    # Post config (fire and forget)
+                    async with httpx.AsyncClient() as client:
+                        await client.post(avr_config_url, json=config_data, timeout=2.0)
+                        logger.info(f"Stored AVR config for call {call_sid}")
+                except Exception as e:
+                    logger.warning(f"Failed to store AVR config: {e}")
+
+                # Use SIP Dial to route to Asterisk
+                # The SIP trunk should be configured in SignalWire pointing to Asterisk
+                asterisk_sip = (
+                    config.ASTERISK_SIP_URI
+                    if hasattr(config, "ASTERISK_SIP_URI")
+                    else "sip:9092@3.151.198.109"
+                )
+
+                # Dial extension 9092 (primary AVR bot) via Asterisk
+                from signalwire.voice_response import Dial, Sip
+
+                dial = Dial(timeout=30, caller_id=from_number)
+                dial.sip(asterisk_sip)
+                response.append(dial)
+
+                logger.info(f"SIP dial to Asterisk for call {call_sid}: {asterisk_sip}")
+            else:
+                # Use Python VoiceBot via WebSocket media stream (original behavior)
+                # Get the host from the request to build WebSocket URL
+                host = request.headers.get("host", request.url.hostname)
+
+                # Build WebSocket stream URL with parameters
+                stream_url = f"wss://{host}/media/stream/{call_sid}"
+                stream_params = []
+                if agent_id:
+                    stream_params.append(f"agent_id={agent_id}")
+                if lead_name:
+                    stream_params.append(f"lead_name={quote(lead_name)}")
+                if business_name and business_name != "your business":
+                    stream_params.append(f"business_name={quote(business_name)}")
+                if to_number:
+                    stream_params.append(f"to_number={quote(to_number)}")  # For SMS
+                if lead_id:
+                    stream_params.append(f"lead_id={lead_id}")  # For call history
+                # Get campaign_id from query params
+                campaign_id = query_params.get("CAMPAIGN_ID") or query_params.get(
+                    "campaign_id"
+                )
+                if campaign_id:
+                    stream_params.append(
+                        f"campaign_id={campaign_id}"
+                    )  # For call history
+                stream_params.append(
+                    "call_type=human"
+                )  # Mark as human for SMS eligibility
+
+                if stream_params:
+                    stream_url += "?" + "&".join(stream_params)
+
+                # Start bidirectional media stream
+                connect = Connect()
+                connect.stream(url=stream_url)
+                response.append(connect)
+
+                logger.info(
+                    f"Starting media stream for call {call_sid} at {stream_url}"
+                )
 
         # Log request timing
         elapsed_ms = (time.time() - start_time) * 1000
@@ -649,12 +1072,14 @@ async def voice_amd(request: Request) -> Response:
             host = request.headers.get("host", request.url.hostname)
             stream_url = f"wss://{host}/media/stream/{call_sid}"
 
-            # Pass agent_id, lead_name, to_number, and is_human flag to stream
+            # Pass agent_id, lead_name, business_name, to_number, and is_human flag to stream
             stream_params = []
             if agent_id:
                 stream_params.append(f"agent_id={agent_id}")
             if lead_name:
                 stream_params.append(f"lead_name={quote(lead_name)}")
+            if business_name and business_name != "your business":
+                stream_params.append(f"business_name={quote(business_name)}")
             if to_number:
                 stream_params.append(f"to_number={quote(to_number)}")  # For SMS
             # Mark as human call so bot knows it can send SMS
@@ -689,6 +1114,60 @@ async def voice_amd(request: Request) -> Response:
         # Return error response with message and hangup
         response = _create_error_response(call_sid)
         return Response(content=str(response), media_type="application/xml")
+
+
+@router.post("/recording", dependencies=[Depends(verify_signature)])
+async def voice_recording(request: Request) -> Response:
+    """
+    Recording status webhook - called when a call recording is completed.
+
+    Stores the recording URL in the call history database.
+
+    Args:
+        request: FastAPI Request object containing recording data
+
+    Returns:
+        Response with 200 status
+    """
+    try:
+        form_data = await request.form()
+        call_sid = str(form_data.get("CallSid", ""))
+        recording_url = str(form_data.get("RecordingUrl", ""))
+        recording_sid = str(form_data.get("RecordingSid", ""))
+        recording_duration = form_data.get("RecordingDuration", 0)
+        recording_status = str(form_data.get("RecordingStatus", ""))
+
+        logger.info(
+            f"Recording callback - CallSid: {call_sid}, Status: {recording_status}, "
+            f"Duration: {recording_duration}s, URL: {recording_url}"
+        )
+
+        if recording_status == "completed" and recording_url:
+            # Update call history with recording URL
+            try:
+                from utils.storage import DatabaseManager
+
+                db = DatabaseManager()
+
+                # Find and update the call record
+                with db.get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "UPDATE call_history SET recording_url = ? WHERE call_sid = ?",
+                        (recording_url, call_sid),
+                    )
+                    if cursor.rowcount > 0:
+                        logger.info(f"Updated recording URL for call {call_sid}")
+                    else:
+                        logger.warning(f"No call record found for {call_sid}")
+            except Exception as e:
+                logger.error(f"Failed to update recording URL: {e}")
+
+        return Response(status_code=200)
+
+    except Exception as e:
+        logger.exception(f"Error handling recording callback")
+        return Response(status_code=200)
 
 
 @router.get("/health")

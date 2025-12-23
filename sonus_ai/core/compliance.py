@@ -385,8 +385,10 @@ class ComplianceChecker:
             return is_valid
 
         except Exception as e:
-            log.error(f"Error checking calling hours for {phone}: {e}")
-            # Fail-safe: deny call on error
+            # FAIL-CLOSED: Block call if calling hours check fails (TCPA liability)
+            log.error(
+                f"COMPLIANCE FAIL-CLOSED: Error checking calling hours for {phone}: {e} - BLOCKING CALL"
+            )
             return False
 
     def is_on_dnc(self, phone: str) -> Tuple[bool, Optional[str]]:
@@ -420,9 +422,11 @@ class ComplianceChecker:
                 return False, None
 
         except Exception as e:
-            log.error(f"Error checking DNC list for {phone}: {e}")
-            # Fail-safe: treat as on DNC on error
-            return True, f"Database error: {e}"
+            # FAIL-CLOSED: Block call if DNC check fails (TCPA liability)
+            log.error(
+                f"COMPLIANCE FAIL-CLOSED: Error checking DNC list for {phone}: {e} - BLOCKING CALL"
+            )
+            return True, f"Database error (fail-closed): {e}"
 
     def log_dnc_check_audit(
         self,

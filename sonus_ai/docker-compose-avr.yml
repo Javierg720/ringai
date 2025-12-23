@@ -10,7 +10,7 @@ services:
   avr-asr:
     image: agentvoiceresponse/avr-asr-deepgram
     container_name: avr-asr-deepgram
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=6010
       - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY}
@@ -18,6 +18,25 @@ services:
       - SPEECH_RECOGNITION_MODEL=nova-2-phonecall
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:6010/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # ============================================
   # LLM SERVICE (Groq - FREE)
@@ -25,7 +44,7 @@ services:
   avr-llm:
     image: agentvoiceresponse/avr-llm-groq
     container_name: avr-llm-groq
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=6002
       - GROQ_API_KEY=${GROQ_API_KEY}
@@ -33,6 +52,25 @@ services:
       - TEMPERATURE=0.6
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:6002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # ============================================
   # TTS SERVICE (Edge TTS - FREE)
@@ -40,7 +78,7 @@ services:
   avr-tts:
     image: agentvoiceresponse/avr-tts-edge
     container_name: avr-tts-edge
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=6011
       - VOICE=en-US-AvaMultilingualNeural
@@ -48,6 +86,25 @@ services:
       - PITCH=+0Hz
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:6011/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # ============================================
   # AVR BOT AGENTS (20 instances)
@@ -55,7 +112,7 @@ services:
   avr-bot-9092:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9092
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9092
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -67,16 +124,38 @@ services:
     ports:
       - "9092:9092"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9092/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9093:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9093
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9093
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -88,16 +167,38 @@ services:
     ports:
       - "9093:9093"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9093/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9094:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9094
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9094
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -109,16 +210,38 @@ services:
     ports:
       - "9094:9094"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9094/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9095:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9095
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9095
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -130,16 +253,38 @@ services:
     ports:
       - "9095:9095"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9095/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9096:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9096
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9096
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -151,16 +296,38 @@ services:
     ports:
       - "9096:9096"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9096/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9097:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9097
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9097
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -172,16 +339,38 @@ services:
     ports:
       - "9097:9097"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9097/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9098:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9098
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9098
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -193,16 +382,38 @@ services:
     ports:
       - "9098:9098"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9098/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9099:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9099
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9099
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -214,16 +425,38 @@ services:
     ports:
       - "9099:9099"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9099/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9100:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9100
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9100
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -235,16 +468,38 @@ services:
     ports:
       - "9100:9100"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9100/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9101:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9101
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9101
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -256,16 +511,38 @@ services:
     ports:
       - "9101:9101"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9101/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9102:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9102
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9102
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -277,16 +554,38 @@ services:
     ports:
       - "9102:9102"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9102/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9103:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9103
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9103
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -298,16 +597,38 @@ services:
     ports:
       - "9103:9103"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9103/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9104:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9104
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9104
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -319,16 +640,38 @@ services:
     ports:
       - "9104:9104"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9104/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9105:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9105
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9105
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -340,16 +683,38 @@ services:
     ports:
       - "9105:9105"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9105/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9106:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9106
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9106
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -361,16 +726,38 @@ services:
     ports:
       - "9106:9106"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9106/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9107:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9107
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9107
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -382,16 +769,38 @@ services:
     ports:
       - "9107:9107"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9107/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9108:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9108
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9108
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -403,16 +812,38 @@ services:
     ports:
       - "9108:9108"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9108/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9109:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9109
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9109
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -424,16 +855,38 @@ services:
     ports:
       - "9109:9109"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9109/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9110:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9110
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9110
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -445,16 +898,38 @@ services:
     ports:
       - "9110:9110"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9110/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   avr-bot-9111:
     image: agentvoiceresponse/avr-core
     container_name: avr-bot-9111
-    restart: always
+    restart: unless-stopped
     environment:
       - PORT=9111
       - ASR_URL=http://avr-asr:6010/speech-to-text-stream
@@ -466,11 +941,33 @@ services:
     ports:
       - "9111:9111"
     depends_on:
-      - avr-asr
-      - avr-llm
-      - avr-tts
+      avr-asr:
+        condition: service_healthy
+      avr-llm:
+        condition: service_healthy
+      avr-tts:
+        condition: service_healthy
     networks:
       - avr-net
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9111/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   avr-net:

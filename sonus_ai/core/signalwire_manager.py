@@ -6,14 +6,23 @@ Provides call origination, hangup, and status monitoring via SignalWire REST API
 
 All SignalWire REST API calls are wrapped with asyncio.to_thread() to prevent
 blocking the async event loop.
+
+Inherits from TelephonyProvider for unified telephony abstraction.
 """
 
 import asyncio
 import os
 import logging
-from typing import Dict, Optional, Any
+from typing import Dict, List, Optional, Any
 from dotenv import load_dotenv
 from signalwire.rest import Client as SignalWireClient
+
+from core.telephony_base import (
+    TelephonyProvider,
+    CallInfo,
+    DialResult,
+    HangupResult,
+)
 
 # Load environment variables
 load_dotenv()
@@ -21,7 +30,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
-class SignalWireManager:
+class SignalWireManager(TelephonyProvider):
     """
     Singleton manager for SignalWire cloud telephony operations.
 
@@ -29,6 +38,8 @@ class SignalWireManager:
     - Originating outbound calls
     - Hanging up active calls
     - Retrieving call status
+
+    Inherits from TelephonyProvider for unified telephony abstraction.
     """
 
     _instance: Optional["SignalWireManager"] = None
@@ -52,6 +63,17 @@ class SignalWireManager:
         self.master_number = os.getenv("MASTER_NUMBER")
         self.webhook_base_url = os.getenv("WEBHOOK_BASE_URL")
 
+        # Number rotation pool - load from CALLER_ID_POOL env var (comma-separated)
+        # Falls back to MASTER_NUMBER if not set
+        caller_pool_str = os.getenv("CALLER_ID_POOL", "")
+        if caller_pool_str:
+            self.caller_id_pool = [
+                n.strip() for n in caller_pool_str.split(",") if n.strip()
+            ]
+        else:
+            self.caller_id_pool = []
+        self._caller_id_index = 0  # Current index for round-robin rotation
+
         # Validate required credentials
         if not all([self.project_id, self.token, self.space]):
             raise ValueError(
@@ -59,11 +81,16 @@ class SignalWireManager:
                 "Please set SIGNALWIRE_PROJECT_ID, SIGNALWIRE_TOKEN, and SIGNALWIRE_SPACE"
             )
 
-        if not self.master_number:
-            logger.warning("MASTER_NUMBER not set in environment variables")
+        if not self.master_number and not self.caller_id_pool:
+            logger.warning(
+                "No caller IDs configured. Set MASTER_NUMBER or CALLER_ID_POOL"
+            )
 
         if not self.webhook_base_url:
             logger.warning("WEBHOOK_BASE_URL not set in environment variables")
+
+        if self.caller_id_pool:
+            logger.info(f"Loaded {len(self.caller_id_pool)} numbers for rotation")
 
         # Initialize SignalWire client
         self.client = SignalWireClient(
@@ -74,6 +101,32 @@ class SignalWireManager:
 
         self._initialized = True
         logger.info(f"SignalWire Manager initialized for space: {self.space}")
+
+    @property
+    def provider_name(self) -> str:
+        """Return the name of this telephony provider."""
+        return "signalwire"
+
+    def _get_next_caller_id(self) -> str:
+        """Get the next caller ID from the rotation pool.
+
+        Uses round-robin rotation through the caller_id_pool.
+        Falls back to master_number if pool is empty.
+
+        Returns:
+            str: The next caller ID to use
+        """
+        if self.caller_id_pool:
+            # Round-robin through the pool
+            caller_id = self.caller_id_pool[self._caller_id_index]
+            self._caller_id_index = (self._caller_id_index + 1) % len(
+                self.caller_id_pool
+            )
+            logger.debug(
+                f"Rotating caller ID: {caller_id} (index: {self._caller_id_index})"
+            )
+            return caller_id
+        return self.master_number or ""
 
     async def originate(
         self,
@@ -120,8 +173,8 @@ class SignalWireManager:
                 f"Invalid phone number format: {endpoint} -> {clean_endpoint}"
             )
 
-        # Use master number as default caller ID
-        from_number = caller_id or self.master_number
+        # Use caller ID pool rotation, or fall back to master number
+        from_number = caller_id or self._get_next_caller_id()
         if not from_number:
             raise ValueError("No caller_id provided and MASTER_NUMBER not set")
 
@@ -136,23 +189,16 @@ class SignalWireManager:
             "timeout": timeout_ms // 1000,  # Convert ms to seconds
             "status_callback": f"{self.webhook_base_url}/voice/status",
             "status_callback_event": ["initiated", "ringing", "answered", "completed"],
+            # Enable call recording
+            "record": True,
+            "recording_status_callback": f"{self.webhook_base_url}/voice/recording",
+            "recording_status_callback_event": ["completed"],
         }
 
-        # Enable AMD if requested
-        # AMD result will come in the 'AnsweredBy' parameter on the main webhook URL
-        if enable_amd:
-            # GEMINI FIX: Use "Detect" (returns immediately on speech)
-            # vs "DetectMessageEnd" (waits for silence - causes 10s delay)
-            call_params["machine_detection"] = "Detect"
-            call_params["machine_detection_timeout"] = 30  # 30 seconds to detect
-
-            # GEMINI FIX: Reduce silence timeout to 1.5s (down from 5s)
-            # If they don't speak in 1.5s, assume human/ready and connect
-            call_params["machine_detection_silence_timeout"] = 1500
-
-            # GEMINI FIX: Reduce speech threshold to 1.2s (down from 2.4s)
-            # "Hello?" is short - we don't need 2.4s to detect human
-            call_params["machine_detection_speech_threshold"] = 1200
+        # AMD disabled - SignalWire SDK doesn't support these parameters directly
+        # The bot will handle any scenario (human or voicemail) via conversation flow
+        # if enable_amd:
+        #     pass
 
         # Add custom variables via URL query parameters
         if variables:
@@ -434,6 +480,153 @@ class SignalWireManager:
                 "success": False,
                 "error": str(e),
             }
+
+    # =========================================================================
+    # TelephonyProvider Abstract Method Implementations
+    # =========================================================================
+
+    async def dial(
+        self,
+        destination: str,
+        caller_id: Optional[str] = None,
+        timeout_ms: int = 60000,
+        variables: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> DialResult:
+        """
+        Originate an outbound call via SignalWire.
+
+        Args:
+            destination: Phone number to call (E.164 format preferred)
+            caller_id: Caller ID to display
+            timeout_ms: Dial timeout in milliseconds
+            variables: Custom variables to pass
+            **kwargs: Additional options (enable_amd)
+
+        Returns:
+            DialResult with call information
+        """
+        enable_amd = kwargs.get("enable_amd", True)
+
+        try:
+            result = await self.originate(
+                endpoint=destination,
+                caller_id=caller_id,
+                variables=variables,
+                timeout_ms=timeout_ms,
+                enable_amd=enable_amd,
+            )
+
+            return DialResult(
+                success=True,
+                call_id=result.get("call_sid"),
+                status=result.get("status"),
+                message="Call originated successfully",
+                raw_response=result,
+            )
+
+        except Exception as e:
+            logger.error(f"Dial failed: {e}")
+            return DialResult(
+                success=False,
+                call_id=None,
+                status="failed",
+                message=str(e),
+                raw_response=None,
+            )
+
+    async def hangup(self, call_id: str, **kwargs) -> HangupResult:
+        """
+        Hangup an active call.
+
+        Args:
+            call_id: SignalWire call SID
+            **kwargs: Additional options (unused)
+
+        Returns:
+            HangupResult indicating success/failure
+        """
+        # Call the existing hangup method (renamed internally for clarity)
+        result = await self._hangup_call(call_id)
+
+        return HangupResult(
+            success=result.get("success", False),
+            call_id=call_id,
+            message=result.get("error") if not result.get("success") else None,
+        )
+
+    async def _hangup_call(self, call_sid: str) -> Dict[str, Any]:
+        """
+        Internal hangup implementation (wraps existing hangup logic).
+        """
+        if not call_sid:
+            return {
+                "call_sid": call_sid,
+                "success": False,
+                "error": "call_sid is required",
+            }
+
+        try:
+            logger.info(f"Hanging up call: {call_sid}")
+            call = await asyncio.to_thread(
+                self.client.calls(call_sid).update, status="completed"
+            )
+            return {"call_sid": call_sid, "status": call.status, "success": True}
+        except Exception as e:
+            logger.error(f"Failed to hangup call {call_sid}: {str(e)}")
+            return {
+                "call_sid": call_sid,
+                "status": "unknown",
+                "success": False,
+                "error": str(e),
+            }
+
+    async def is_connected(self) -> bool:
+        """
+        Check if SignalWire client is initialized and ready.
+
+        Returns:
+            True if client is initialized
+        """
+        return self._initialized and self.client is not None
+
+    async def get_active_calls(self) -> List[CallInfo]:
+        """
+        Get list of all active calls.
+
+        Returns:
+            List of CallInfo objects for active calls
+        """
+        calls: List[CallInfo] = []
+        try:
+            call_sids = await self.list_active_calls()
+            for call_sid in call_sids:
+                try:
+                    status = await self.get_call_status(call_sid)
+                    calls.append(
+                        CallInfo(
+                            call_id=call_sid,
+                            status=status.get("status", "unknown"),
+                            from_number=status.get("from_number"),
+                            to_number=status.get("to_number"),
+                            direction=status.get("direction"),
+                            duration=status.get("duration"),
+                            provider="signalwire",
+                            raw_data=status,
+                        )
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to get status for call {call_sid}: {e}")
+                    calls.append(
+                        CallInfo(
+                            call_id=call_sid,
+                            status="unknown",
+                            provider="signalwire",
+                        )
+                    )
+        except Exception as e:
+            logger.error(f"Error getting active calls: {e}")
+        return calls
 
 
 # Convenience function to get singleton instance

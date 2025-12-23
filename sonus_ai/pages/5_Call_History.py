@@ -42,7 +42,7 @@ agent_dict = {a["id"]: a["name"] for a in agents}
 
 # Filters
 st.markdown("### Filters")
-col1, col2, col3, col4 = st.columns(4)
+col1, col2, col3, col4, col5 = st.columns(5)
 
 with col1:
     status_filter = st.selectbox(
@@ -67,6 +67,13 @@ with col3:
     )
 
 with col4:
+    sort_by = st.selectbox(
+        "Sort By",
+        ["Date (Newest)", "Date (Oldest)", "Duration (Longest)", "Duration (Shortest)"],
+        key="sort_by",
+    )
+
+with col5:
     search_phone = st.text_input(
         "Search Phone", placeholder="Enter number...", key="search_phone"
     )
@@ -94,6 +101,16 @@ if call_history:
             df = df[df["created_at"] >= now - timedelta(days=7)]
         elif date_range == "Last 30 Days":
             df = df[df["created_at"] >= now - timedelta(days=30)]
+
+    # Apply sorting
+    if sort_by == "Date (Newest)" and "created_at" in df.columns:
+        df = df.sort_values("created_at", ascending=False)
+    elif sort_by == "Date (Oldest)" and "created_at" in df.columns:
+        df = df.sort_values("created_at", ascending=True)
+    elif sort_by == "Duration (Longest)" and "duration" in df.columns:
+        df = df.sort_values("duration", ascending=False)
+    elif sort_by == "Duration (Shortest)" and "duration" in df.columns:
+        df = df.sort_values("duration", ascending=True)
 
     total_records = len(df)
     total_pages = max(1, (total_records + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
@@ -353,8 +370,26 @@ if call_history:
                         st.info(f"**AI Summary:** {summary}")
 
             # Recording playback
+            recording_url = row.get("recording_url")
             recording_path = row.get("recording_path")
-            if recording_path and pd.notna(recording_path):
+
+            if recording_url and pd.notna(recording_url):
+                # SignalWire hosted recording - use proxy endpoint
+                st.markdown("---")
+                st.markdown("**Recording:**")
+
+                # Extract recording SID from SignalWire URL
+                # URL format: https://space.signalwire.com/.../Recordings/{recording_sid}
+                try:
+                    recording_sid = recording_url.rstrip("/").split("/Recordings/")[-1]
+                    # Use our proxy endpoint instead of direct SignalWire URL
+                    proxy_url = f"http://3.151.198.109:8080/recordings/{recording_sid}"
+                    st.audio(proxy_url, format="audio/mpeg")
+                    st.caption(f"[Download Recording]({proxy_url})")
+                except Exception as e:
+                    st.warning(f"Could not load recording: {e}")
+            elif recording_path and pd.notna(recording_path):
+                # Local recording file
                 from pathlib import Path
 
                 if Path(recording_path).exists():

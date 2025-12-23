@@ -9,9 +9,123 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 import io
 import re
+import logging
+
+# Configure logging for detailed error tracking
+logger = logging.getLogger(__name__)
 
 from utils.storage import get_db
 from utils.styling import apply_ios_styling, render_sidebar
+
+
+# ==================== ERROR HANDLING UTILITIES ====================
+
+
+def get_call_error_details(error: Exception) -> tuple:
+    """
+    Parse call-related errors and return user-friendly message with error code.
+
+    Returns:
+        tuple: (user_message, error_code, suggestion)
+    """
+    error_str = str(error).lower()
+    error_type = type(error).__name__
+
+    # AMI/Asterisk connection errors
+    if "connection" in error_str or "refused" in error_str:
+        return (
+            "Cannot connect to phone system",
+            "ERR_AMI_CONN",
+            "Check that Asterisk is running and AMI is configured.",
+        )
+    if "timeout" in error_str:
+        return (
+            "Phone system connection timed out",
+            "ERR_AMI_TIMEOUT",
+            "The phone system may be overloaded. Try again in a moment.",
+        )
+    if "authentication" in error_str or "login" in error_str:
+        return (
+            "Phone system authentication failed",
+            "ERR_AMI_AUTH",
+            "Check AMI credentials in configuration.",
+        )
+
+    # Call origination errors
+    if "channel" in error_str or "trunk" in error_str:
+        return (
+            "No available phone lines",
+            "ERR_NO_CHANNEL",
+            "All phone lines are busy. Try again later.",
+        )
+    if "invalid" in error_str and "number" in error_str:
+        return (
+            "Invalid phone number format",
+            "ERR_INVALID_PHONE",
+            "Check that the phone number is correct.",
+        )
+
+    # Import errors
+    if "import" in error_str or "module" in error_str:
+        return (
+            "Phone system module not available",
+            "ERR_IMPORT",
+            "The Asterisk integration may not be properly installed.",
+        )
+
+    # Generic fallback
+    return (
+        "Call could not be initiated",
+        f"ERR_CALL_{error_type.upper()[:8]}",
+        "Check the system logs for more details.",
+    )
+
+
+def show_call_error(error: Exception, phone: str):
+    """Display user-friendly call error with logging."""
+    user_msg, error_code, suggestion = get_call_error_details(error)
+
+    # Log detailed error for debugging
+    logger.error(
+        f"[{error_code}] Call to {phone} failed: {type(error).__name__}: {error}"
+    )
+
+    st.error(
+        f"{user_msg}\n\n`Error code: {error_code}`\n\n**Suggestion:** {suggestion}"
+    )
+
+
+def show_import_error(error: Exception, context: str = "CSV import"):
+    """Display user-friendly import error with logging."""
+    error_str = str(error).lower()
+
+    if "encoding" in error_str or "decode" in error_str:
+        user_msg = "File encoding not supported"
+        error_code = "ERR_CSV_ENCODING"
+        suggestion = "Save your CSV file with UTF-8 encoding and try again."
+    elif "empty" in error_str:
+        user_msg = "CSV file appears to be empty"
+        error_code = "ERR_CSV_EMPTY"
+        suggestion = "Ensure your file contains data rows."
+    elif "parse" in error_str or "column" in error_str:
+        user_msg = "CSV structure could not be parsed"
+        error_code = "ERR_CSV_PARSE"
+        suggestion = "Check that the file is a valid CSV with proper delimiters."
+    elif "memory" in error_str:
+        user_msg = "File is too large to process"
+        error_code = "ERR_CSV_SIZE"
+        suggestion = (
+            "Split your file into smaller chunks (max 50,000 rows recommended)."
+        )
+    else:
+        user_msg = "Error reading CSV file"
+        error_code = "ERR_CSV_GEN"
+        suggestion = "Ensure your CSV is properly formatted with headers."
+
+    logger.error(f"[{error_code}] {context}: {type(error).__name__}: {error}")
+    st.error(
+        f"{user_msg}\n\n`Error code: {error_code}`\n\n**Suggestion:** {suggestion}"
+    )
 
 
 # ==================== PAGE CONFIG ====================
@@ -273,7 +387,12 @@ tab1, tab2, tab3 = st.tabs(["All Leads", "Import CSV", "Add Lead"])
 def edit_lead_dialog(lead_id):
     lead_to_edit = db.get_lead(lead_id)
     if not lead_to_edit:
-        st.error("Lead not found")
+        logger.warning(
+            f"[ERR_LEAD_404] Attempted to edit non-existent lead ID: {lead_id}"
+        )
+        st.error(
+            "Lead not found. It may have been deleted.\n\n`Error code: ERR_LEAD_404`\n\n**Suggestion:** Refresh the page to see current leads."
+        )
         return
 
     edit_col1, edit_col2 = st.columns(2)
@@ -290,26 +409,24 @@ def edit_lead_dialog(lead_id):
         edit_company = st.text_input("Company", value=lead_to_edit.get("company") or "")
 
     with edit_col2:
+        status_list = [
+            "new",
+            "pending",
+            "called",
+            "contacted",
+            "answered",
+            "voicemail",
+            "no_answer",
+            "converted",
+            "dnc",
+        ]
+        current_status = lead_to_edit["status"] or "new"
+        if current_status not in status_list:
+            status_list.append(current_status)
         edit_status = st.selectbox(
             "Status",
-            options=[
-                "new",
-                "contacted",
-                "answered",
-                "voicemail",
-                "no_answer",
-                "converted",
-                "dnc",
-            ],
-            index=[
-                "new",
-                "contacted",
-                "answered",
-                "voicemail",
-                "no_answer",
-                "converted",
-                "dnc",
-            ].index(lead_to_edit["status"] or "new"),
+            options=status_list,
+            index=status_list.index(current_status),
         )
         edit_city = st.text_input("City", value=lead_to_edit.get("city") or "")
         edit_state = st.text_input("State", value=lead_to_edit.get("state") or "")
@@ -335,7 +452,9 @@ def edit_lead_dialog(lead_id):
                 st.session_state.editing_lead_id = None
                 st.rerun()
             else:
-                st.error("Phone number is required")
+                st.error(
+                    "Phone number is required.\n\n`Error code: ERR_VAL_PHONE`\n\n**Suggestion:** Enter a valid phone number to save the lead."
+                )
 
     with btn_col2:
         if st.button("Cancel", use_container_width=True):
@@ -373,6 +492,8 @@ with tab1:
         status_options = [
             "All Status",
             "new",
+            "pending",
+            "called",
             "contacted",
             "answered",
             "voicemail",
@@ -424,7 +545,7 @@ with tab1:
 
     # Bulk actions bar
     st.markdown("---")
-    bulk_col1, bulk_col2, bulk_col3, bulk_col4 = st.columns([2, 2, 2, 6])
+    bulk_col1, bulk_col2, bulk_col3, bulk_col4, bulk_col5 = st.columns([2, 2, 2, 2, 4])
 
     with bulk_col1:
         select_all = st.checkbox("Select All", key="select_all_leads")
@@ -432,15 +553,28 @@ with tab1:
     with bulk_col2:
         if st.button("Delete Selected", use_container_width=True):
             if st.session_state.leads_page["selected_leads"]:
+                deleted_count = len(st.session_state.leads_page["selected_leads"])
                 for lead_id in st.session_state.leads_page["selected_leads"]:
                     db.delete_lead(lead_id)
-                st.success(
-                    f"Deleted {len(st.session_state.leads_page['selected_leads'])} leads"
-                )
+                st.toast(f"Deleted {deleted_count} leads")
                 st.session_state.leads_page["selected_leads"] = []
                 st.rerun()
 
     with bulk_col3:
+        if st.button("Reset to New", use_container_width=True):
+            if st.session_state.leads_page["selected_leads"]:
+                reset_count = len(st.session_state.leads_page["selected_leads"])
+                for lead_id in st.session_state.leads_page["selected_leads"]:
+                    db.update_lead(lead_id, status="new", attempts=0)
+                st.toast(f"Reset {reset_count} leads to 'new' status")
+                st.session_state.leads_page["selected_leads"] = []
+                st.rerun()
+            else:
+                st.warning(
+                    "No leads selected. Select leads using the checkboxes first."
+                )
+
+    with bulk_col4:
         if st.button("Add to Campaign", use_container_width=True):
             if st.session_state.leads_page["selected_leads"]:
                 st.session_state.show_campaign_selector = True
@@ -450,22 +584,21 @@ with tab1:
         "show_campaign_selector" in st.session_state
         and st.session_state.show_campaign_selector
     ):
-        with bulk_col4:
+        with bulk_col5:
             campaign_to_add = st.selectbox(
                 "Select Campaign",
                 options=[c["name"] for c in campaigns],
                 key="bulk_campaign_select",
             )
-            if st.button("✓ Confirm", use_container_width=True):
+            if st.button("Confirm", use_container_width=True):
                 campaign_id = next(
                     (c["id"] for c in campaigns if c["name"] == campaign_to_add), None
                 )
                 if campaign_id:
                     for lead_id in st.session_state.leads_page["selected_leads"]:
                         db.update_lead(lead_id, campaign_id=campaign_id)
-                    st.success(
-                        f"Added {len(st.session_state.leads_page['selected_leads'])} leads to {campaign_to_add}"
-                    )
+                    added_count = len(st.session_state.leads_page["selected_leads"])
+                    st.toast(f"Added {added_count} leads to {campaign_to_add}")
                     st.session_state.leads_page["selected_leads"] = []
                     st.session_state.show_campaign_selector = False
                     st.rerun()
@@ -740,17 +873,30 @@ with tab1:
                                 )
 
                                 if result.get("Response") == "Success":
-                                    st.success(
-                                        f"Call initiated to {phone} via VoIP Studio"
-                                    )
+                                    st.toast(f"Call initiated to {phone}")
                                 else:
+                                    ami_msg = result.get("Message", "Unknown error")
+                                    error_code = "ERR_AMI_ORIG"
+                                    if "busy" in ami_msg.lower():
+                                        error_code = "ERR_LINE_BUSY"
+                                        suggestion = "All lines are currently in use. Try again in a moment."
+                                    elif "invalid" in ami_msg.lower():
+                                        error_code = "ERR_INVALID_NUM"
+                                        suggestion = (
+                                            "Check that the phone number is valid."
+                                        )
+                                    else:
+                                        suggestion = "Check Asterisk logs for details."
+                                    logger.error(
+                                        f"[{error_code}] Call origination failed: {ami_msg}"
+                                    )
                                     st.error(
-                                        f"Call failed: {result.get('Message', 'Unknown error')}"
+                                        f"Call could not be placed: {ami_msg}\n\n`Error code: {error_code}`\n\n**Suggestion:** {suggestion}"
                                     )
                                 st.rerun()
 
                             except Exception as e:
-                                st.error(f"Failed to call: {str(e)}")
+                                show_call_error(e, lead["phone"])
 
                 with action_col2:
                     if st.button(
@@ -1020,12 +1166,16 @@ with tab2:
                     status_text.empty()
 
                     # Show results
-                    st.success(f"Import completed!")
+                    st.toast(f"Import completed: {success_count} leads added")
                     st.metric("Successfully Imported", success_count)
                     if duplicate_count > 0:
-                        st.warning(f"{duplicate_count} duplicates skipped")
+                        st.warning(
+                            f"{duplicate_count} duplicate phone numbers skipped (already in database)"
+                        )
                     if error_count > 0:
-                        st.error(f"{error_count} errors")
+                        st.error(
+                            f"{error_count} rows had validation errors (invalid phone or email format)\n\n`Error code: ERR_CSV_VALIDATION`"
+                        )
 
             with col2:
                 if st.button("Cancel", use_container_width=True):
@@ -1033,8 +1183,7 @@ with tab2:
                     st.rerun()
 
         except Exception as e:
-            st.error(f"Error reading CSV file: {str(e)}")
-            st.info("Please ensure your CSV is properly formatted.")
+            show_import_error(e, f"reading {uploaded_file.name}")
 
 
 # ==================== TAB 3: ADD LEAD MANUALLY ====================
@@ -1078,14 +1227,20 @@ with tab3:
         if submit_btn:
             # Validate phone
             if not phone_input:
-                st.error("Phone number is required")
+                st.error(
+                    "Phone number is required.\n\n`Error code: ERR_VAL_001`\n\n**Suggestion:** Enter a phone number with at least 10 digits."
+                )
             else:
                 normalized_phone = normalize_phone(phone_input)
 
                 if len(normalized_phone) < 10:
-                    st.error("Invalid phone number")
+                    st.error(
+                        "Phone number too short: Must have at least 10 digits.\n\n`Error code: ERR_VAL_PHONE_LEN`\n\n**Suggestion:** Enter a full phone number including area code."
+                    )
                 elif email_input and not validate_email(email_input):
-                    st.error("Invalid email address")
+                    st.error(
+                        "Invalid email format: Please use format name@domain.com\n\n`Error code: ERR_VAL_EMAIL`"
+                    )
                 else:
                     # Get campaign ID
                     campaign_id = None
@@ -1100,19 +1255,32 @@ with tab3:
                         )
 
                     # Create lead
-                    lead_id = db.create_lead(
-                        phone=normalized_phone,
-                        firstname=firstname_input if firstname_input else None,
-                        lastname=lastname_input if lastname_input else None,
-                        email=email_input if email_input else None,
-                        campaign_id=campaign_id,
-                    )
+                    try:
+                        lead_id = db.create_lead(
+                            phone=normalized_phone,
+                            firstname=firstname_input if firstname_input else None,
+                            lastname=lastname_input if lastname_input else None,
+                            email=email_input if email_input else None,
+                            campaign_id=campaign_id,
+                        )
 
-                    if lead_id:
-                        st.success(f"✓ Lead added successfully! (ID: {lead_id})")
-                        st.balloons()
-                    else:
-                        st.error("Failed to add lead. Phone number may already exist.")
+                        if lead_id:
+                            st.toast(f"Lead added successfully (ID: {lead_id})")
+                            st.balloons()
+                        else:
+                            logger.warning(
+                                f"[ERR_DUP_PHONE] Duplicate phone number: {normalized_phone}"
+                            )
+                            st.error(
+                                f"Duplicate phone number: {normalized_phone} already exists in the database.\n\n`Error code: ERR_DUP_PHONE`\n\n**Suggestion:** Search for the existing lead or use a different number."
+                            )
+                    except Exception as e:
+                        logger.error(
+                            f"[ERR_DB_LEAD] Failed to create lead: {type(e).__name__}: {e}"
+                        )
+                        st.error(
+                            f"Database error while adding lead. Please try again.\n\n`Error code: ERR_DB_LEAD`"
+                        )
 
 
 # ==================== FOOTER ====================
