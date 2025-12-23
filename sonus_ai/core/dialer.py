@@ -1180,10 +1180,10 @@ class PredictiveDialer:
         """
         try:
             # Only persist if lead_id is a database ID (numeric)
-            if lead.lead_id.isdigit():
+            if str(lead.lead_id).isdigit():
                 db = get_db()
                 campaign_id_int = (
-                    int(lead.campaign_id) if lead.campaign_id.isdigit() else None
+                    int(lead.campaign_id) if str(lead.campaign_id).isdigit() else None
                 )
                 if campaign_id_int:
                     db.set_lead_dialing(
@@ -1214,7 +1214,7 @@ class PredictiveDialer:
         """
         try:
             # Only persist if lead_id is a database ID (numeric)
-            if lead.lead_id.isdigit():
+            if str(lead.lead_id).isdigit():
                 db = get_db()
                 db.complete_lead_call(
                     lead_id=int(lead.lead_id),
@@ -1252,7 +1252,7 @@ class PredictiveDialer:
 
                 # Get lead IDs currently in progress (only numeric IDs)
                 lead_ids_in_memory = [
-                    int(lid) for lid in self.leads_in_progress if lid.isdigit()
+                    int(lid) for lid in self.leads_in_progress if str(lid).isdigit()
                 ]
 
                 if lead_ids_in_memory:
@@ -1459,8 +1459,8 @@ class PredictiveDialer:
                     continue
 
                 lead = Lead(
-                    lead_id=lead_data.get(
-                        "lead_id", f"{campaign_id}-{len(campaign.leads)}"
+                    lead_id=str(
+                        lead_data.get("lead_id", f"{campaign_id}-{len(campaign.leads)}")
                     ),
                     phone_number=normalized_phone,  # Use normalized phone
                     campaign_id=campaign_id,
@@ -1817,9 +1817,9 @@ class PredictiveDialer:
                 is_blocked=is_blocked,
                 reason=reason,
                 campaign_id=int(campaign_id)
-                if campaign_id and campaign_id.isdigit()
+                if campaign_id and str(campaign_id).isdigit()
                 else None,
-                lead_id=int(lead_id) if lead_id and lead_id.isdigit() else None,
+                lead_id=int(lead_id) if lead_id and str(lead_id).isdigit() else None,
             )
 
             if is_blocked:
@@ -1849,7 +1849,7 @@ class PredictiveDialer:
 
             # Find lead ID by phone if we have a string lead_id
             lead_db_id = None
-            if lead.lead_id.isdigit():
+            if str(lead.lead_id).isdigit():
                 lead_db_id = int(lead.lead_id)
             else:
                 # Look up by phone number

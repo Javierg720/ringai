@@ -1210,6 +1210,33 @@ async def get_dialer_settings(_auth: bool = Depends(verify_api_token)):
     }
 
 
+@app.post("/dialer/reset-circuit-breakers")
+async def reset_circuit_breakers(_auth: bool = Depends(verify_api_token)):
+    """Reset all circuit breakers to closed state."""
+    from core.dialer import get_dialer
+
+    dialer = get_dialer()
+
+    reset_count = 0
+    if hasattr(dialer, "_cb_originate") and dialer._cb_originate:
+        dialer._cb_originate.reset()
+        reset_count += 1
+    if hasattr(dialer, "_cb_hangup") and dialer._cb_hangup:
+        dialer._cb_hangup.reset()
+        reset_count += 1
+    if hasattr(dialer, "_cb_database") and dialer._cb_database:
+        dialer._cb_database.reset()
+        reset_count += 1
+
+    return {
+        "success": True,
+        "message": f"Reset {reset_count} circuit breakers",
+        "circuit_breakers": dialer.get_circuit_breaker_metrics()
+        if hasattr(dialer, "get_circuit_breaker_metrics")
+        else {},
+    }
+
+
 # =============================================================================
 # AVR BOT INTEGRATION ENDPOINTS
 # =============================================================================
