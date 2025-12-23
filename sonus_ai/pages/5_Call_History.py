@@ -1,204 +1,707 @@
 """
 Call History Page - Sonus AI
-Paginated call logs with analytics AI: sentiment scoring, conversion prediction.
+Production-quality call logs with:
+- Advanced filtering (2 rows)
+- Analytics dashboard with charts
+- Bulk actions (analyze/export selected)
+- Paginated data table with selection
+- Auto-refresh toggle
+- Cached lookups
 """
 
 import streamlit as st
 import pandas as pd
 from datetime import datetime, timedelta
+from typing import Dict, List, Any, Optional
+import time
+import io
 
 from utils.storage import get_db
 from utils.styling import apply_ios_styling, render_sidebar
 
 # Try to import analytics
 try:
-    from utils.analytics import analyze_call_sync
+    from utils.analytics import analyze_call_sync, CallAnalytics
 
     ANALYTICS_AVAILABLE = True
 except ImportError:
     ANALYTICS_AVAILABLE = False
 
+# Page config
+st.set_page_config(
+    page_title="Call History - Sonus AI",
+    page_icon="📞",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
 # Apply styling
 apply_ios_styling()
 render_sidebar("Call History")
 
-st.title("Call History")
+# ==================== CACHED DATA FUNCTIONS ====================
 
-# Initialize database
-db = get_db()
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def get_campaign_dict() -> Dict[int, str]:
+    """Get cached campaign ID to name mapping."""
+    db = get_db()
+    campaigns = db.get_all_campaigns()
+    return {c["id"]: c["name"] for c in campaigns}
+
+
+@st.cache_data(ttl=300)  # Cache for 5 minutes
+def get_agent_dict() -> Dict[int, str]:
+    """Get cached agent ID to name mapping."""
+    db = get_db()
+    agents = db.get_all_agents()
+    return {a["id"]: a["name"] for a in agents}
+
+
+def get_call_history_filtered(
+    status: Optional[str] = None,
+    disposition: Optional[str] = None,
+    campaign_id: Optional[int] = None,
+    agent_id: Optional[int] = None,
+    date_from: Optional[datetime] = None,
+    date_to: Optional[datetime] = None,
+    phone_search: Optional[str] = None,
+    sort_by: str = "Date (Newest)",
+    limit: int = 5000,
+    offset: int = 0,
+) -> tuple[List[Dict[str, Any]], int]:
+    """
+    Get filtered call history with DB-level pagination.
+
+    Returns:
+        Tuple of (records, total_count)
+    """
+    db = get_db()
+
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+
+        # Build WHERE clause
+        conditions = ["1=1"]
+        params = []
+
+        if status and status != "All":
+            conditions.append("disposition = ?")
+            params.append(status)
+
+        if disposition and disposition != "All":
+            # Map friendly disposition names to DB values
+            disp_map = {
+                "interested": "interested",
+                "neutral": "neutral",
+                "not_interested": "not_interested",
+                "callback": "callback",
+                "dnc": "dnc",
+            }
+            if disposition in disp_map:
+                conditions.append("disposition = ?")
+                params.append(disp_map[disposition])
+
+        if campaign_id and campaign_id != 0:
+            conditions.append("campaign_id = ?")
+            params.append(campaign_id)
+
+        if agent_id and agent_id != 0:
+            conditions.append("bot_id = ?")
+            params.append(agent_id)
+
+        if date_from:
+            conditions.append("created_at >= ?")
+            params.append(date_from.strftime("%Y-%m-%d 00:00:00"))
+
+        if date_to:
+            conditions.append("created_at <= ?")
+            params.append(date_to.strftime("%Y-%m-%d 23:59:59"))
+
+        where_clause = " AND ".join(conditions)
+
+        # Get total count first
+        count_query = f"SELECT COUNT(*) FROM call_history WHERE {where_clause}"
+        cursor.execute(count_query, params)
+        total_count = cursor.fetchone()[0]
+
+        # Build ORDER BY
+        order_map = {
+            "Date (Newest)": "created_at DESC",
+            "Date (Oldest)": "created_at ASC",
+            "Duration (Longest)": "duration DESC",
+            "Duration (Shortest)": "duration ASC",
+        }
+        order_by = order_map.get(sort_by, "created_at DESC")
+
+        # Get paginated records
+        query = f"""
+            SELECT * FROM call_history 
+            WHERE {where_clause}
+            ORDER BY {order_by}
+            LIMIT ? OFFSET ?
+        """
+        params.extend([limit, offset])
+        cursor.execute(query, params)
+
+        records = []
+        for row in cursor.fetchall():
+            record = dict(row)
+            # Decrypt phone if needed (handled by storage module)
+            from utils.encryption import decrypt_phone
+
+            if record.get("phone"):
+                record["phone"] = decrypt_phone(record["phone"])
+            records.append(record)
+
+        # Filter by phone search (post-query since encrypted)
+        if phone_search:
+            records = [r for r in records if phone_search in str(r.get("phone", ""))]
+            total_count = len(records)
+
+        return records, total_count
+
+
+def get_disposition_stats(records: List[Dict]) -> Dict[str, int]:
+    """Get call counts by disposition."""
+    stats = {}
+    for record in records:
+        disp = record.get("disposition", "unknown") or "unknown"
+        stats[disp] = stats.get(disp, 0) + 1
+    return stats
+
+
+def get_daily_call_stats(records: List[Dict]) -> pd.DataFrame:
+    """Get calls per day for charting."""
+    daily = {}
+    for record in records:
+        created = record.get("created_at")
+        if created:
+            if isinstance(created, str):
+                try:
+                    date_key = created[:10]
+                except:
+                    continue
+            else:
+                date_key = created.strftime("%Y-%m-%d")
+            daily[date_key] = daily.get(date_key, 0) + 1
+
+    if not daily:
+        return pd.DataFrame({"Date": [], "Calls": []})
+
+    df = pd.DataFrame([{"Date": k, "Calls": v} for k, v in sorted(daily.items())])
+    return df
+
+
+# ==================== PAGE STATE ====================
+
+# Initialize session state
+if "ch_page" not in st.session_state:
+    st.session_state.ch_page = 0
+if "ch_selected" not in st.session_state:
+    st.session_state.ch_selected = set()
+if "ch_select_all" not in st.session_state:
+    st.session_state.ch_select_all = False
+if "ch_auto_refresh" not in st.session_state:
+    st.session_state.ch_auto_refresh = False
+if "ch_last_refresh" not in st.session_state:
+    st.session_state.ch_last_refresh = time.time()
 
 # Pagination settings
 ITEMS_PER_PAGE = 25
 
-if "call_history_page" not in st.session_state:
-    st.session_state.call_history_page = 0
+# ==================== PAGE HEADER ====================
 
-# Get campaigns and agents for display
-campaigns = db.get_all_campaigns()
-campaign_dict = {c["id"]: c["name"] for c in campaigns}
+st.title("Call History")
+st.caption("View, analyze, and export call records with AI-powered insights")
 
-agents = db.get_all_agents()
-agent_dict = {a["id"]: a["name"] for a in agents}
+# ==================== FILTERS SECTION ====================
 
-# Filters
 st.markdown("### Filters")
-col1, col2, col3, col4, col5 = st.columns(5)
 
-with col1:
+# Get cached dictionaries for dropdowns
+campaign_dict = get_campaign_dict()
+agent_dict = get_agent_dict()
+
+# Filter Row 1: Status, Disposition, Campaign, Agent
+row1_col1, row1_col2, row1_col3, row1_col4 = st.columns(4)
+
+with row1_col1:
+    status_options = [
+        "All",
+        "completed",
+        "answered",
+        "busy",
+        "no-answer",
+        "failed",
+        "voicemail",
+    ]
     status_filter = st.selectbox(
         "Status",
-        ["All", "completed", "busy", "no-answer", "failed", "voicemail"],
-        key="status_filter",
+        status_options,
+        key="filter_status",
     )
 
-with col2:
+with row1_col2:
+    disposition_options = [
+        "All",
+        "interested",
+        "neutral",
+        "not_interested",
+        "callback",
+        "dnc",
+    ]
     disposition_filter = st.selectbox(
         "Disposition",
-        ["All", "interested", "neutral", "not_interested", "callback", "dnc"],
-        key="disposition_filter",
+        disposition_options,
+        key="filter_disposition",
     )
 
-with col3:
-    date_range = st.selectbox(
-        "Date Range",
-        ["Today", "Last 7 Days", "Last 30 Days", "All Time"],
-        index=1,
-        key="date_range",
+with row1_col3:
+    campaign_options = {"All Campaigns": 0}
+    campaign_options.update({v: k for k, v in campaign_dict.items()})
+    selected_campaign = st.selectbox(
+        "Campaign",
+        list(campaign_options.keys()),
+        key="filter_campaign",
+    )
+    campaign_filter = campaign_options.get(selected_campaign, 0)
+
+with row1_col4:
+    agent_options = {"All Agents": 0}
+    agent_options.update({v: k for k, v in agent_dict.items()})
+    selected_agent = st.selectbox(
+        "Agent",
+        list(agent_options.keys()),
+        key="filter_agent",
+    )
+    agent_filter = agent_options.get(selected_agent, 0)
+
+# Filter Row 2: Date From, Date To, Search Phone, Sort By
+row2_col1, row2_col2, row2_col3, row2_col4 = st.columns(4)
+
+with row2_col1:
+    date_from = st.date_input(
+        "Date From",
+        value=datetime.now() - timedelta(days=30),
+        key="filter_date_from",
     )
 
-with col4:
+with row2_col2:
+    date_to = st.date_input(
+        "Date To",
+        value=datetime.now(),
+        key="filter_date_to",
+    )
+
+with row2_col3:
+    phone_search = st.text_input(
+        "Search Phone",
+        placeholder="Enter phone number...",
+        key="filter_phone",
+    )
+
+with row2_col4:
+    sort_options = [
+        "Date (Newest)",
+        "Date (Oldest)",
+        "Duration (Longest)",
+        "Duration (Shortest)",
+    ]
     sort_by = st.selectbox(
         "Sort By",
-        ["Date (Newest)", "Date (Oldest)", "Duration (Longest)", "Duration (Shortest)"],
-        key="sort_by",
+        sort_options,
+        key="filter_sort",
     )
 
-with col5:
-    search_phone = st.text_input(
-        "Search Phone", placeholder="Enter number...", key="search_phone"
-    )
+st.markdown("---")
 
-# Get call history
-call_history = db.get_call_history(limit=5000)
+# ==================== FETCH DATA ====================
 
-if call_history:
-    df = pd.DataFrame(call_history)
+# Convert dates to datetime
+date_from_dt = datetime.combine(date_from, datetime.min.time()) if date_from else None
+date_to_dt = datetime.combine(date_to, datetime.max.time()) if date_to else None
 
-    # Apply filters
-    if status_filter != "All" and "disposition" in df.columns:
-        df = df[df["disposition"] == status_filter]
+# Get filtered data
+offset = st.session_state.ch_page * ITEMS_PER_PAGE
+call_records, total_count = get_call_history_filtered(
+    status=status_filter if status_filter != "All" else None,
+    disposition=disposition_filter if disposition_filter != "All" else None,
+    campaign_id=campaign_filter if campaign_filter else None,
+    agent_id=agent_filter if agent_filter else None,
+    date_from=date_from_dt,
+    date_to=date_to_dt,
+    phone_search=phone_search if phone_search else None,
+    sort_by=sort_by,
+    limit=5000,  # Get more for analytics
+    offset=0,
+)
 
-    if search_phone and "phone" in df.columns:
-        df = df[df["phone"].str.contains(search_phone, case=False, na=False)]
+total_pages = max(1, (total_count + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
 
-    # Date filter
-    if "created_at" in df.columns:
-        df["created_at"] = pd.to_datetime(df["created_at"])
-        now = datetime.now()
-        if date_range == "Today":
-            df = df[df["created_at"].dt.date == now.date()]
-        elif date_range == "Last 7 Days":
-            df = df[df["created_at"] >= now - timedelta(days=7)]
-        elif date_range == "Last 30 Days":
-            df = df[df["created_at"] >= now - timedelta(days=30)]
+# Ensure page is valid
+if st.session_state.ch_page >= total_pages:
+    st.session_state.ch_page = 0
 
-    # Apply sorting
-    if sort_by == "Date (Newest)" and "created_at" in df.columns:
-        df = df.sort_values("created_at", ascending=False)
-    elif sort_by == "Date (Oldest)" and "created_at" in df.columns:
-        df = df.sort_values("created_at", ascending=True)
-    elif sort_by == "Duration (Longest)" and "duration" in df.columns:
-        df = df.sort_values("duration", ascending=False)
-    elif sort_by == "Duration (Shortest)" and "duration" in df.columns:
-        df = df.sort_values("duration", ascending=True)
+# ==================== ANALYTICS DASHBOARD ====================
 
-    total_records = len(df)
-    total_pages = max(1, (total_records + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
+if call_records:
+    st.markdown("### Analytics Dashboard")
 
-    # Ensure current page is valid
-    if st.session_state.call_history_page >= total_pages:
-        st.session_state.call_history_page = 0
+    # Metrics Row
+    metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
 
-    # Stats row
-    st.markdown("### Overview")
-    stat_col1, stat_col2, stat_col3, stat_col4, stat_col5 = st.columns(5)
+    with metric_col1:
+        st.metric("Total Calls", f"{total_count:,}")
 
-    with stat_col1:
-        st.metric("Total Calls", total_records)
-
-    with stat_col2:
-        completed = (
-            len(df[df["disposition"] == "completed"])
-            if "disposition" in df.columns
-            else 0
+    with metric_col2:
+        completed_count = sum(
+            1 for r in call_records if r.get("disposition") in ["completed", "answered"]
         )
-        st.metric("Completed", completed)
-
-    with stat_col3:
-        avg_duration = (
-            df["duration"].mean() if "duration" in df.columns and len(df) > 0 else 0
+        completion_rate = (
+            (completed_count / len(call_records) * 100) if call_records else 0
         )
+        st.metric("Completed", f"{completed_count:,}", f"{completion_rate:.1f}%")
+
+    with metric_col3:
+        total_duration = sum(r.get("duration", 0) or 0 for r in call_records)
+        avg_duration = total_duration / len(call_records) if call_records else 0
         st.metric("Avg Duration", f"{int(avg_duration)}s")
 
-    with stat_col4:
-        # Count calls with positive sentiment
-        positive = (
-            len(df[df.get("sentiment_label") == "positive"])
-            if "sentiment_label" in df.columns
-            else 0
+    with metric_col4:
+        positive_count = sum(
+            1 for r in call_records if r.get("sentiment_label") == "positive"
         )
-        st.metric("Positive", positive)
+        st.metric("Positive Sentiment", f"{positive_count:,}")
 
-    with stat_col5:
-        # Count likely conversions
-        likely = (
-            len(df[df.get("conversion_label") == "likely"])
-            if "conversion_label" in df.columns
-            else 0
+    with metric_col5:
+        likely_count = sum(
+            1 for r in call_records if r.get("conversion_label") == "likely"
         )
-        st.metric("Likely Convert", likely)
+        st.metric("Likely Conversions", f"{likely_count:,}")
+
+    # Charts Row
+    chart_col1, chart_col2 = st.columns(2)
+
+    with chart_col1:
+        st.markdown("#### Calls by Disposition")
+        disp_stats = get_disposition_stats(call_records)
+        if disp_stats:
+            disp_df = pd.DataFrame(
+                [
+                    {"Disposition": k.replace("_", " ").title(), "Count": v}
+                    for k, v in sorted(disp_stats.items(), key=lambda x: -x[1])
+                ]
+            )
+            st.bar_chart(disp_df.set_index("Disposition"))
+        else:
+            st.info("No disposition data available")
+
+    with chart_col2:
+        st.markdown("#### Calls Per Day")
+        daily_df = get_daily_call_stats(call_records)
+        if not daily_df.empty:
+            st.line_chart(daily_df.set_index("Date"))
+        else:
+            st.info("No daily data available")
 
     st.markdown("---")
 
-    # Pagination controls
-    pag_col1, pag_col2, pag_col3 = st.columns([1, 3, 1])
+    # ==================== BULK ACTIONS BAR ====================
+
+    st.markdown("### Bulk Actions")
+    bulk_col1, bulk_col2, bulk_col3, bulk_col4 = st.columns([1, 1, 1, 3])
+
+    with bulk_col1:
+        select_all = st.checkbox(
+            "Select All",
+            value=st.session_state.ch_select_all,
+            key="bulk_select_all",
+        )
+        if select_all != st.session_state.ch_select_all:
+            st.session_state.ch_select_all = select_all
+            if select_all:
+                st.session_state.ch_selected = set(
+                    r.get("id") for r in call_records if r.get("id")
+                )
+            else:
+                st.session_state.ch_selected = set()
+            st.rerun()
+
+    with bulk_col2:
+        analyze_btn = st.button(
+            f"🤖 Analyze Selected ({len(st.session_state.ch_selected)})",
+            disabled=len(st.session_state.ch_selected) == 0 or not ANALYTICS_AVAILABLE,
+        )
+
+    with bulk_col3:
+        export_btn = st.button(
+            f"📥 Export Selected ({len(st.session_state.ch_selected)})",
+            disabled=len(st.session_state.ch_selected) == 0,
+        )
+
+    # Handle bulk analyze
+    if analyze_btn and ANALYTICS_AVAILABLE:
+        selected_records = [
+            r for r in call_records if r.get("id") in st.session_state.ch_selected
+        ]
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+
+        db = get_db()
+        analyzed_count = 0
+
+        for i, record in enumerate(selected_records):
+            transcript = record.get("transcript")
+            duration = record.get("duration", 0)
+            call_id = record.get("id")
+
+            if transcript and call_id:
+                status_text.text(f"Analyzing call {i + 1}/{len(selected_records)}...")
+                try:
+                    analytics = analyze_call_sync(transcript, duration)
+
+                    # Save to database
+                    with db.get_connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            """
+                            UPDATE call_history 
+                            SET sentiment_score = ?, sentiment_label = ?, 
+                                conversion_score = ?, conversion_label = ?,
+                                call_summary = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                analytics.sentiment_score,
+                                analytics.sentiment_label,
+                                analytics.conversion_score,
+                                analytics.conversion_label,
+                                analytics.summary,
+                                call_id,
+                            ),
+                        )
+                    analyzed_count += 1
+                except Exception as e:
+                    st.warning(f"Failed to analyze call {call_id}: {e}")
+
+            progress_bar.progress((i + 1) / len(selected_records))
+
+        status_text.empty()
+        progress_bar.empty()
+        st.success(f"Successfully analyzed {analyzed_count} calls!")
+        st.session_state.ch_selected = set()
+        time.sleep(1)
+        st.rerun()
+
+    # Handle bulk export
+    if export_btn:
+        selected_records = [
+            r for r in call_records if r.get("id") in st.session_state.ch_selected
+        ]
+
+        # Build export dataframe
+        export_data = []
+        for r in selected_records:
+            export_data.append(
+                {
+                    "ID": r.get("id"),
+                    "Phone": r.get("phone"),
+                    "Date": r.get("created_at"),
+                    "Duration (s)": r.get("duration"),
+                    "Status": r.get("disposition"),
+                    "Campaign": campaign_dict.get(r.get("campaign_id"), "N/A"),
+                    "Agent": agent_dict.get(r.get("bot_id"), "N/A"),
+                    "Sentiment": r.get("sentiment_label", ""),
+                    "Conversion": r.get("conversion_label", ""),
+                    "Summary": r.get("call_summary", ""),
+                    "Transcript": r.get("transcript", ""),
+                }
+            )
+
+        export_df = pd.DataFrame(export_data)
+        csv_buffer = io.StringIO()
+        export_df.to_csv(csv_buffer, index=False)
+
+        st.download_button(
+            label="Download CSV",
+            data=csv_buffer.getvalue(),
+            file_name=f"call_history_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            mime="text/csv",
+        )
+
+    st.markdown("---")
+
+    # ==================== DATA TABLE ====================
+
+    st.markdown("### Call Records")
+
+    # Pagination controls - top
+    pag_col1, pag_col2, pag_col3, pag_col4, pag_col5 = st.columns([1, 1, 2, 1, 1])
 
     with pag_col1:
-        if st.button("← Previous", disabled=st.session_state.call_history_page == 0):
-            st.session_state.call_history_page -= 1
+        if st.button(
+            "⬅️ Previous", disabled=st.session_state.ch_page == 0, key="prev_top"
+        ):
+            st.session_state.ch_page -= 1
             st.rerun()
 
     with pag_col2:
+        # Page selector dropdown for quick navigation
+        page_options = [f"Page {i + 1}" for i in range(total_pages)]
+        selected_page = st.selectbox(
+            "Go to page",
+            page_options,
+            index=st.session_state.ch_page,
+            key="page_selector",
+            label_visibility="collapsed",
+        )
+        new_page = int(selected_page.split(" ")[1]) - 1
+        if new_page != st.session_state.ch_page:
+            st.session_state.ch_page = new_page
+            st.rerun()
+
+    with pag_col3:
         st.markdown(
-            f"<p style='text-align:center'>Page {st.session_state.call_history_page + 1} of {total_pages} ({total_records} records)</p>",
+            f"<p style='text-align:center; padding-top: 8px;'>"
+            f"Page {st.session_state.ch_page + 1} of {total_pages} "
+            f"({total_count:,} records)</p>",
             unsafe_allow_html=True,
         )
 
-    with pag_col3:
+    with pag_col4:
         if st.button(
-            "Next →", disabled=st.session_state.call_history_page >= total_pages - 1
+            "Next ➡️",
+            disabled=st.session_state.ch_page >= total_pages - 1,
+            key="next_top",
         ):
-            st.session_state.call_history_page += 1
+            st.session_state.ch_page += 1
             st.rerun()
 
-    # Get current page data
-    start_idx = st.session_state.call_history_page * ITEMS_PER_PAGE
-    end_idx = start_idx + ITEMS_PER_PAGE
-    page_df = df.iloc[start_idx:end_idx]
+    with pag_col5:
+        auto_refresh = st.checkbox(
+            "Auto-refresh",
+            value=st.session_state.ch_auto_refresh,
+            key="auto_refresh_toggle",
+        )
+        st.session_state.ch_auto_refresh = auto_refresh
 
-    # Display call records
-    st.markdown("### Call Records")
+    # Get current page records
+    start_idx = st.session_state.ch_page * ITEMS_PER_PAGE
+    end_idx = min(start_idx + ITEMS_PER_PAGE, len(call_records))
+    page_records = call_records[start_idx:end_idx]
 
-    for idx, row in page_df.iterrows():
-        call_id = row.get("id", "N/A")
-        phone = row.get("phone", "Unknown")
-        duration = row.get("duration", 0)
-        disposition = row.get("disposition", "unknown")
-        created_at = row.get("created_at")
+    # Build dataframe for display
+    if page_records:
+        display_data = []
+        for record in page_records:
+            call_id = record.get("id")
+            sentiment = record.get("sentiment_label", "")
+
+            # Sentiment emoji
+            sentiment_emoji = {
+                "positive": "😊",
+                "negative": "😞",
+                "neutral": "😐",
+            }.get(sentiment, "⚪")
+
+            display_data.append(
+                {
+                    "Select": call_id in st.session_state.ch_selected,
+                    "ID": call_id,
+                    "Phone": record.get("phone", "Unknown"),
+                    "Date": record.get("created_at", "")[:19]
+                    if record.get("created_at")
+                    else "",
+                    "Duration": f"{record.get('duration', 0) or 0}s",
+                    "Status": (record.get("disposition") or "unknown").upper(),
+                    "Campaign": campaign_dict.get(record.get("campaign_id"), "N/A"),
+                    "Agent": agent_dict.get(record.get("bot_id"), "N/A"),
+                    "Sentiment": sentiment_emoji,
+                }
+            )
+
+        display_df = pd.DataFrame(display_data)
+
+        # Display with st.dataframe and column configuration
+        edited_df = st.data_editor(
+            display_df,
+            column_config={
+                "Select": st.column_config.CheckboxColumn(
+                    "Select",
+                    help="Select for bulk actions",
+                    default=False,
+                ),
+                "ID": st.column_config.NumberColumn(
+                    "ID",
+                    help="Call record ID",
+                    width="small",
+                ),
+                "Phone": st.column_config.TextColumn(
+                    "Phone",
+                    help="Phone number",
+                    width="medium",
+                ),
+                "Date": st.column_config.TextColumn(
+                    "Date",
+                    help="Call date and time",
+                    width="medium",
+                ),
+                "Duration": st.column_config.TextColumn(
+                    "Duration",
+                    help="Call duration",
+                    width="small",
+                ),
+                "Status": st.column_config.TextColumn(
+                    "Status",
+                    help="Call disposition",
+                    width="small",
+                ),
+                "Campaign": st.column_config.TextColumn(
+                    "Campaign",
+                    help="Campaign name",
+                    width="medium",
+                ),
+                "Agent": st.column_config.TextColumn(
+                    "Agent",
+                    help="Agent name",
+                    width="medium",
+                ),
+                "Sentiment": st.column_config.TextColumn(
+                    "Sentiment",
+                    help="Call sentiment",
+                    width="small",
+                ),
+            },
+            hide_index=True,
+            use_container_width=True,
+            key="call_table",
+        )
+
+        # Update selection from data editor
+        if edited_df is not None:
+            new_selected = set()
+            for i, row in edited_df.iterrows():
+                if row.get("Select"):
+                    new_selected.add(row.get("ID"))
+
+            if new_selected != st.session_state.ch_selected:
+                st.session_state.ch_selected = new_selected
+
+    # Expandable details for each record
+    st.markdown("#### Call Details")
+    st.caption("Click on a row above to select, then expand details below")
+
+    for record in page_records:
+        call_id = record.get("id", "N/A")
+        phone = record.get("phone", "Unknown")
+        duration = record.get("duration", 0)
+        disposition = record.get("disposition", "unknown")
+        created_at = record.get("created_at", "")
 
         # Format date
-        if pd.notna(created_at):
-            date_str = created_at.strftime("%Y-%m-%d %H:%M")
+        if created_at:
+            date_str = str(created_at)[:19]
         else:
             date_str = "N/A"
 
@@ -214,28 +717,22 @@ if call_history:
         status_color = status_colors.get(disposition, "#6b7280")
 
         # Sentiment indicator
-        sentiment = row.get("sentiment_label", "")
-        sentiment_emoji = (
-            "🟢"
-            if sentiment == "positive"
-            else "🔴"
-            if sentiment == "negative"
-            else "🟡"
-            if sentiment == "neutral"
-            else "⚪"
-        )
+        sentiment = record.get("sentiment_label", "")
+        sentiment_emoji = {
+            "positive": "🟢",
+            "negative": "🔴",
+            "neutral": "🟡",
+        }.get(sentiment, "⚪")
 
         # Conversion indicator
-        conversion = row.get("conversion_label", "")
+        conversion = record.get("conversion_label", "")
         conv_emoji = (
             "🔥" if conversion == "likely" else "⚡" if conversion == "possible" else ""
         )
 
-        # Agent name
-        agent_name = agent_dict.get(row.get("bot_id"), "N/A")
-
-        # Campaign name
-        campaign_name = campaign_dict.get(row.get("campaign_id"), "N/A")
+        # Agent and campaign names
+        agent_name = agent_dict.get(record.get("bot_id"), "N/A")
+        campaign_name = campaign_dict.get(record.get("campaign_id"), "N/A")
 
         with st.expander(
             f"📞 {phone} | {date_str} | {duration}s | {disposition.upper()} {sentiment_emoji}{conv_emoji}"
@@ -283,8 +780,8 @@ if call_history:
                     )
 
             # Transcript section
-            transcript = row.get("transcript")
-            if transcript and pd.notna(transcript):
+            transcript = record.get("transcript")
+            if transcript:
                 st.markdown("---")
                 st.markdown("**Transcript:**")
                 st.text_area(
@@ -296,13 +793,12 @@ if call_history:
                 )
 
                 # AI Analytics button
-                if not sentiment and ANALYTICS_AVAILABLE:  # No analytics yet
+                if not sentiment and ANALYTICS_AVAILABLE:
                     if st.button("🤖 Analyze with AI", key=f"analyze_{call_id}"):
                         with st.spinner("Analyzing..."):
                             try:
                                 analytics = analyze_call_sync(transcript, duration)
 
-                                # Display results
                                 res_col1, res_col2 = st.columns(2)
                                 with res_col1:
                                     sent_color = (
@@ -341,6 +837,7 @@ if call_history:
                                 st.info(f"**Summary:** {analytics.summary}")
 
                                 # Save to database
+                                db = get_db()
                                 with db.get_connection() as conn:
                                     cursor = conn.cursor()
                                     cursor.execute(
@@ -350,7 +847,7 @@ if call_history:
                                             conversion_score = ?, conversion_label = ?,
                                             call_summary = ?
                                         WHERE id = ?
-                                    """,
+                                        """,
                                         (
                                             analytics.sentiment_score,
                                             analytics.sentiment_label,
@@ -364,32 +861,25 @@ if call_history:
                             except Exception as e:
                                 st.error(f"Analysis failed: {e}")
                 else:
-                    # Show existing analytics
-                    summary = row.get("call_summary")
-                    if summary and pd.notna(summary):
+                    summary = record.get("call_summary")
+                    if summary:
                         st.info(f"**AI Summary:** {summary}")
 
             # Recording playback
-            recording_url = row.get("recording_url")
-            recording_path = row.get("recording_path")
+            recording_url = record.get("recording_url")
+            recording_path = record.get("recording_path")
 
-            if recording_url and pd.notna(recording_url):
-                # SignalWire hosted recording - use proxy endpoint
+            if recording_url:
                 st.markdown("---")
                 st.markdown("**Recording:**")
-
-                # Extract recording SID from SignalWire URL
-                # URL format: https://space.signalwire.com/.../Recordings/{recording_sid}
                 try:
                     recording_sid = recording_url.rstrip("/").split("/Recordings/")[-1]
-                    # Use our proxy endpoint instead of direct SignalWire URL
                     proxy_url = f"http://3.151.198.109:8080/recordings/{recording_sid}"
                     st.audio(proxy_url, format="audio/mpeg")
                     st.caption(f"[Download Recording]({proxy_url})")
                 except Exception as e:
                     st.warning(f"Could not load recording: {e}")
-            elif recording_path and pd.notna(recording_path):
-                # Local recording file
+            elif recording_path:
                 from pathlib import Path
 
                 if Path(recording_path).exists():
@@ -398,32 +888,89 @@ if call_history:
                     with open(recording_path, "rb") as f:
                         st.audio(f.read(), format="audio/wav")
 
-    # Export section
+    # Bottom pagination
     st.markdown("---")
-    st.markdown("### Export")
+    pag_bottom_col1, pag_bottom_col2, pag_bottom_col3 = st.columns([1, 3, 1])
 
-    if st.button("📥 Export to CSV"):
-        export_df = df.copy()
-        if "created_at" in export_df.columns:
-            export_df["created_at"] = export_df["created_at"].dt.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-        if "campaign_id" in export_df.columns:
-            export_df["campaign_name"] = export_df["campaign_id"].map(campaign_dict)
-        if "bot_id" in export_df.columns:
-            export_df["agent_name"] = export_df["bot_id"].map(agent_dict)
+    with pag_bottom_col1:
+        if st.button(
+            "⬅️ Previous", disabled=st.session_state.ch_page == 0, key="prev_bottom"
+        ):
+            st.session_state.ch_page -= 1
+            st.rerun()
 
-        csv = export_df.to_csv(index=False)
-        st.download_button(
-            "Download CSV",
-            csv,
-            f"call_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-            "text/csv",
+    with pag_bottom_col2:
+        st.markdown(
+            f"<p style='text-align:center'>Page {st.session_state.ch_page + 1} of {total_pages}</p>",
+            unsafe_allow_html=True,
         )
 
-else:
-    st.info("No call history records found. Start making calls to see them here!")
+    with pag_bottom_col3:
+        if st.button(
+            "Next ➡️",
+            disabled=st.session_state.ch_page >= total_pages - 1,
+            key="next_bottom",
+        ):
+            st.session_state.ch_page += 1
+            st.rerun()
 
-# Footer
+    # Export All section
+    st.markdown("---")
+    st.markdown("### Export All Data")
+
+    export_col1, export_col2 = st.columns([1, 5])
+    with export_col1:
+        if st.button("📥 Export All to CSV"):
+            export_data = []
+            for r in call_records:
+                export_data.append(
+                    {
+                        "ID": r.get("id"),
+                        "Phone": r.get("phone"),
+                        "Date": r.get("created_at"),
+                        "Duration (s)": r.get("duration"),
+                        "Status": r.get("disposition"),
+                        "Campaign": campaign_dict.get(r.get("campaign_id"), "N/A"),
+                        "Agent": agent_dict.get(r.get("bot_id"), "N/A"),
+                        "Sentiment": r.get("sentiment_label", ""),
+                        "Conversion": r.get("conversion_label", ""),
+                        "Summary": r.get("call_summary", ""),
+                    }
+                )
+
+            export_df = pd.DataFrame(export_data)
+            csv_buffer = io.StringIO()
+            export_df.to_csv(csv_buffer, index=False)
+
+            st.download_button(
+                label="Download Full Export",
+                data=csv_buffer.getvalue(),
+                file_name=f"call_history_full_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                mime="text/csv",
+                key="download_full",
+            )
+
+else:
+    st.info(
+        "No call history records found matching your filters. Start making calls to see them here!"
+    )
+
+# ==================== AUTO-REFRESH ====================
+
+if st.session_state.ch_auto_refresh:
+    # Check if 30 seconds have passed
+    current_time = time.time()
+    if current_time - st.session_state.ch_last_refresh >= 30:
+        st.session_state.ch_last_refresh = current_time
+        st.rerun()
+    else:
+        # Show countdown
+        remaining = int(30 - (current_time - st.session_state.ch_last_refresh))
+        st.caption(f"Auto-refreshing in {remaining} seconds...")
+        time.sleep(1)
+        st.rerun()
+
+# ==================== FOOTER ====================
+
 st.markdown("---")
-st.caption("Sonus AI - Call History with AI Analytics")
+st.caption("Sonus AI - Call History with AI Analytics | Production v2.0")

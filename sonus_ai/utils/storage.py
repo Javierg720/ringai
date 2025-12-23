@@ -442,6 +442,25 @@ class DatabaseManager:
                 WHERE status = 'dialing'
             """)
 
+            # Indexes for optimized call history filtering and stats
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_disposition 
+                ON call_history(disposition)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_bot 
+                ON call_history(bot_id)
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_date 
+                ON call_history(DATE(created_at))
+            """)
+            # Composite index for common filter combinations
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_call_history_filters 
+                ON call_history(campaign_id, disposition, created_at DESC)
+            """)
+
             conn.commit()
 
     # ==================== LEADS CRUD ====================
@@ -1003,6 +1022,283 @@ class DatabaseManager:
             )
             row = cursor.fetchone()
             return row[0] if row else 0
+
+    def get_call_history_filtered(
+        self,
+        status: Optional[str] = None,
+        disposition: Optional[str] = None,
+        campaign_id: Optional[int] = None,
+        agent_id: Optional[int] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        search_phone: Optional[str] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "DESC",
+        page: int = 1,
+        limit: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """Get filtered and paginated call history with total count.
+
+        Optimized query using SQL-level filtering, sorting, and pagination.
+        Uses parameterized queries to prevent SQL injection.
+
+        Args:
+            status: Filter by lead status (if joined with leads table)
+            disposition: Filter by call disposition
+            campaign_id: Filter by campaign ID
+            agent_id: Filter by agent/bot ID
+            date_from: Filter calls on or after this date (ISO format: YYYY-MM-DD)
+            date_to: Filter calls on or before this date (ISO format: YYYY-MM-DD)
+            search_phone: Search by phone number (partial match)
+            sort_by: Column to sort by (created_at, duration, disposition)
+            sort_order: Sort direction (ASC or DESC)
+            page: Page number (1-indexed)
+            limit: Number of records per page
+
+        Returns:
+            Tuple of (list of call records with decrypted phones, total count)
+        """
+        # Whitelist allowed sort columns to prevent SQL injection
+        allowed_sort_columns = frozenset(
+            {
+                "id",
+                "created_at",
+                "duration",
+                "disposition",
+                "campaign_id",
+                "bot_id",
+                "phone",
+            }
+        )
+        if sort_by not in allowed_sort_columns:
+            sort_by = "created_at"
+
+        # Validate sort order
+        sort_order = "DESC" if sort_order.upper() != "ASC" else "ASC"
+
+        # Calculate offset for pagination
+        offset = (max(1, page) - 1) * limit
+
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Build WHERE clauses dynamically
+            where_clauses = ["1=1"]
+            params: List[Any] = []
+
+            if disposition is not None:
+                where_clauses.append("ch.disposition = ?")
+                params.append(disposition)
+
+            if campaign_id is not None:
+                where_clauses.append("ch.campaign_id = ?")
+                params.append(campaign_id)
+
+            if agent_id is not None:
+                where_clauses.append("ch.bot_id = ?")
+                params.append(agent_id)
+
+            if date_from is not None:
+                where_clauses.append("DATE(ch.created_at) >= DATE(?)")
+                params.append(date_from)
+
+            if date_to is not None:
+                where_clauses.append("DATE(ch.created_at) <= DATE(?)")
+                params.append(date_to)
+
+            if search_phone is not None and search_phone.strip():
+                # For encrypted phones, we need to search differently
+                # Try to encrypt the search term for exact match
+                encrypted_search = encrypt_phone(search_phone.strip())
+                # Use OR to check both encrypted and legacy unencrypted
+                where_clauses.append("(ch.phone = ? OR ch.phone LIKE ?)")
+                params.append(encrypted_search)
+                params.append(f"%{search_phone.strip()}%")
+
+            where_sql = " AND ".join(where_clauses)
+
+            # Get total count first (for pagination metadata)
+            count_query = f"""
+                SELECT COUNT(*) 
+                FROM call_history ch
+                WHERE {where_sql}
+            """
+            cursor.execute(count_query, params)
+            total_count = cursor.fetchone()[0]
+
+            # Get paginated results
+            # Note: sort_by and sort_order are validated above, safe to use in f-string
+            data_query = f"""
+                SELECT ch.*, 
+                       c.name as campaign_name,
+                       a.name as agent_name
+                FROM call_history ch
+                LEFT JOIN campaigns c ON ch.campaign_id = c.id
+                LEFT JOIN agents a ON ch.bot_id = a.id
+                WHERE {where_sql}
+                ORDER BY ch.{sort_by} {sort_order}
+                LIMIT ? OFFSET ?
+            """
+            params.extend([limit, offset])
+            cursor.execute(data_query, params)
+
+            records = []
+            for row in cursor.fetchall():
+                record = dict(row)
+                # Decrypt phone number (handles legacy unencrypted data)
+                if record.get("phone"):
+                    record["phone"] = decrypt_phone(record["phone"])
+                records.append(record)
+
+            return records, total_count
+
+    def get_call_history_stats(
+        self,
+        disposition: Optional[str] = None,
+        campaign_id: Optional[int] = None,
+        agent_id: Optional[int] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Get aggregated statistics for call history with optional filters.
+
+        Optimized to run all aggregations in minimal queries.
+
+        Args:
+            disposition: Filter by call disposition
+            campaign_id: Filter by campaign ID
+            agent_id: Filter by agent/bot ID
+            date_from: Filter calls on or after this date (ISO format: YYYY-MM-DD)
+            date_to: Filter calls on or before this date (ISO format: YYYY-MM-DD)
+
+        Returns:
+            Dictionary containing:
+                - total_calls: Total number of calls matching filters
+                - calls_by_disposition: Dict mapping disposition -> count
+                - calls_by_campaign: Dict mapping campaign_id -> {name, count}
+                - calls_by_agent: Dict mapping agent_id -> {name, count}
+                - average_duration: Average call duration in seconds
+                - calls_per_day: List of {date, count} for charting
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+
+            # Build base WHERE clause for all queries
+            where_clauses = ["1=1"]
+            params: List[Any] = []
+
+            if disposition is not None:
+                where_clauses.append("ch.disposition = ?")
+                params.append(disposition)
+
+            if campaign_id is not None:
+                where_clauses.append("ch.campaign_id = ?")
+                params.append(campaign_id)
+
+            if agent_id is not None:
+                where_clauses.append("ch.bot_id = ?")
+                params.append(agent_id)
+
+            if date_from is not None:
+                where_clauses.append("DATE(ch.created_at) >= DATE(?)")
+                params.append(date_from)
+
+            if date_to is not None:
+                where_clauses.append("DATE(ch.created_at) <= DATE(?)")
+                params.append(date_to)
+
+            where_sql = " AND ".join(where_clauses)
+
+            # Query 1: Total calls and average duration
+            summary_query = f"""
+                SELECT 
+                    COUNT(*) as total_calls,
+                    COALESCE(AVG(ch.duration), 0) as avg_duration,
+                    COALESCE(SUM(ch.duration), 0) as total_duration
+                FROM call_history ch
+                WHERE {where_sql}
+            """
+            cursor.execute(summary_query, params)
+            summary_row = cursor.fetchone()
+            total_calls = summary_row[0] or 0
+            average_duration = float(summary_row[1] or 0)
+            total_duration = int(summary_row[2] or 0)
+
+            # Query 2: Calls by disposition
+            disposition_query = f"""
+                SELECT ch.disposition, COUNT(*) as count
+                FROM call_history ch
+                WHERE {where_sql}
+                GROUP BY ch.disposition
+                ORDER BY count DESC
+            """
+            cursor.execute(disposition_query, params)
+            calls_by_disposition = {}
+            for row in cursor.fetchall():
+                disp = row[0] or "unknown"
+                calls_by_disposition[disp] = row[1]
+
+            # Query 3: Calls by campaign (with campaign name)
+            campaign_query = f"""
+                SELECT ch.campaign_id, c.name, COUNT(*) as count
+                FROM call_history ch
+                LEFT JOIN campaigns c ON ch.campaign_id = c.id
+                WHERE {where_sql}
+                GROUP BY ch.campaign_id
+                ORDER BY count DESC
+            """
+            cursor.execute(campaign_query, params)
+            calls_by_campaign = {}
+            for row in cursor.fetchall():
+                camp_id = row[0]
+                if camp_id is not None:
+                    calls_by_campaign[camp_id] = {
+                        "name": row[1] or f"Campaign {camp_id}",
+                        "count": row[2],
+                    }
+
+            # Query 4: Calls by agent (with agent name)
+            agent_query = f"""
+                SELECT ch.bot_id, a.name, COUNT(*) as count
+                FROM call_history ch
+                LEFT JOIN agents a ON ch.bot_id = a.id
+                WHERE {where_sql}
+                GROUP BY ch.bot_id
+                ORDER BY count DESC
+            """
+            cursor.execute(agent_query, params)
+            calls_by_agent = {}
+            for row in cursor.fetchall():
+                agent_id_val = row[0]
+                if agent_id_val is not None:
+                    calls_by_agent[agent_id_val] = {
+                        "name": row[1] or f"Agent {agent_id_val}",
+                        "count": row[2],
+                    }
+
+            # Query 5: Calls per day (for charting) - last 30 days by default
+            # Using the same filters but grouping by date
+            daily_query = f"""
+                SELECT DATE(ch.created_at) as call_date, COUNT(*) as count
+                FROM call_history ch
+                WHERE {where_sql}
+                GROUP BY DATE(ch.created_at)
+                ORDER BY call_date ASC
+            """
+            cursor.execute(daily_query, params)
+            calls_per_day = []
+            for row in cursor.fetchall():
+                calls_per_day.append({"date": row[0], "count": row[1]})
+
+            return {
+                "total_calls": total_calls,
+                "average_duration": average_duration,
+                "total_duration": total_duration,
+                "calls_by_disposition": calls_by_disposition,
+                "calls_by_campaign": calls_by_campaign,
+                "calls_by_agent": calls_by_agent,
+                "calls_per_day": calls_per_day,
+            }
 
     # ==================== AGENTS CRUD ====================
 
