@@ -899,72 +899,92 @@ if call_records:
             if new_selected != st.session_state.ch_selected:
                 st.session_state.ch_selected = new_selected
 
-    # Expandable details for each record
+    # ==================== SELECTED ROW DETAILS PANEL ====================
+
+    # Create clickable row selection
     st.markdown("#### Call Details")
-    st.caption("Click on a row above to select, then expand details below")
+    st.caption("Click a row in the table above to view transcript and recording")
 
-    for record in page_records:
-        call_id = record.get("id", "N/A")
-        phone = record.get("phone", "Unknown")
-        duration = record.get("duration", 0)
-        disposition = record.get("disposition", "unknown")
-        created_at = record.get("created_at", "")
+    # Get the selected row from session state (via checkbox selection)
+    selected_ids = list(st.session_state.ch_selected)
 
-        # Format date
-        if created_at:
-            date_str = str(created_at)[:19]
-        else:
-            date_str = "N/A"
-
-        # Status color
-        status_colors = {
-            "completed": "#22c55e",
-            "answered": "#22c55e",
-            "busy": "#f59e0b",
-            "no-answer": "#ef4444",
-            "failed": "#ef4444",
-            "voicemail": "#8b5cf6",
-        }
-        status_color = status_colors.get(disposition, "#6b7280")
-
-        # Sentiment indicator
-        sentiment = record.get("sentiment_label", "")
-        sentiment_emoji = {
-            "positive": "🟢",
-            "negative": "🔴",
-            "neutral": "🟡",
-        }.get(sentiment, "⚪")
-
-        # Conversion indicator
-        conversion = record.get("conversion_label", "")
-        conv_emoji = (
-            "🔥" if conversion == "likely" else "⚡" if conversion == "possible" else ""
+    if selected_ids:
+        # Show details for the first selected record
+        selected_id = selected_ids[0]
+        selected_record = next(
+            (r for r in page_records if r.get("id") == selected_id), None
         )
 
-        # Agent and campaign names
-        agent_name = agent_dict.get(record.get("bot_id"), "N/A")
-        campaign_name = campaign_dict.get(record.get("campaign_id"), "N/A")
+        if not selected_record:
+            # Check if it's from another page
+            selected_record = next(
+                (r for r in call_records if r.get("id") == selected_id), None
+            )
 
-        with st.expander(
-            f"📞 {phone} | {date_str} | {duration}s | {disposition.upper()} {sentiment_emoji}{conv_emoji}"
-        ):
-            detail_col1, detail_col2, detail_col3 = st.columns(3)
+        if selected_record:
+            call_id = selected_record.get("id", "N/A")
+            phone = selected_record.get("phone", "Unknown")
+            duration = selected_record.get("duration", 0)
+            disposition = selected_record.get("disposition", "unknown")
+            created_at = selected_record.get("created_at", "")
 
-            with detail_col1:
-                st.markdown(f"**Call ID:** `{call_id}`")
-                st.markdown(f"**Phone:** {phone}")
-                st.markdown(f"**Duration:** {duration} seconds")
+            # Format date
+            date_str = str(created_at)[:19] if created_at else "N/A"
 
-            with detail_col2:
+            # Status colors
+            status_colors = {
+                "completed": "#22c55e",
+                "answered": "#22c55e",
+                "busy": "#f59e0b",
+                "no-answer": "#ef4444",
+                "failed": "#ef4444",
+                "voicemail": "#8b5cf6",
+            }
+            status_color = status_colors.get(disposition, "#6b7280")
+
+            # Sentiment and conversion
+            sentiment = selected_record.get("sentiment_label", "")
+            conversion = selected_record.get("conversion_label", "")
+
+            # Agent and campaign names
+            agent_name = agent_dict.get(selected_record.get("bot_id"), "N/A")
+            campaign_name = campaign_dict.get(selected_record.get("campaign_id"), "N/A")
+
+            # Details container with border
+            st.markdown(
+                """
+                <style>
+                .details-panel {
+                    border: 1px solid #e5e7eb;
+                    border-radius: 8px;
+                    padding: 16px;
+                    margin: 8px 0;
+                    background-color: #f9fafb;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            # Header with call info
+            st.markdown(f"### 📞 Call #{call_id} - {phone}")
+
+            # Info columns
+            info_col1, info_col2, info_col3, info_col4 = st.columns(4)
+
+            with info_col1:
+                st.markdown(f"**Duration:** {duration}s")
                 st.markdown(
-                    f"**Status:** <span style='color:{status_color}'>{disposition}</span>",
+                    f"**Status:** <span style='color:{status_color}'>{disposition.upper()}</span>",
                     unsafe_allow_html=True,
                 )
-                st.markdown(f"**Agent:** {agent_name}")
+
+            with info_col2:
+                st.markdown(f"**Date:** {date_str}")
                 st.markdown(f"**Campaign:** {campaign_name}")
 
-            with detail_col3:
-                st.markdown(f"**Date:** {date_str}")
+            with info_col3:
+                st.markdown(f"**Agent:** {agent_name}")
                 if sentiment:
                     sent_color = (
                         "#22c55e"
@@ -977,6 +997,8 @@ if call_records:
                         f"**Sentiment:** <span style='color:{sent_color}'>{sentiment.upper()}</span>",
                         unsafe_allow_html=True,
                     )
+
+            with info_col4:
                 if conversion:
                     conv_color = (
                         "#22c55e"
@@ -990,114 +1012,153 @@ if call_records:
                         unsafe_allow_html=True,
                     )
 
-            # Transcript section
-            transcript = record.get("transcript")
-            if transcript:
-                st.markdown("---")
-                st.markdown("**Transcript:**")
-                st.text_area(
-                    "",
-                    transcript,
-                    height=150,
-                    disabled=True,
-                    key=f"transcript_{call_id}",
-                )
+            st.markdown("---")
 
-                # AI Analytics button
-                if not sentiment and ANALYTICS_AVAILABLE:
-                    if st.button("🤖 Analyze with AI", key=f"analyze_{call_id}"):
-                        with st.spinner("Analyzing..."):
-                            try:
-                                analytics = analyze_call_sync(transcript, duration)
+            # Transcript and Recording in two columns
+            trans_col, rec_col = st.columns([3, 2])
 
-                                res_col1, res_col2 = st.columns(2)
-                                with res_col1:
-                                    sent_color = (
-                                        "#22c55e"
-                                        if analytics.sentiment_label == "positive"
-                                        else "#ef4444"
-                                        if analytics.sentiment_label == "negative"
-                                        else "#eab308"
-                                    )
-                                    st.markdown(
-                                        f"**Sentiment:** <span style='color:{sent_color}'>{analytics.sentiment_label.upper()}</span> ({analytics.sentiment_score:.2f})",
-                                        unsafe_allow_html=True,
-                                    )
-                                with res_col2:
-                                    conv_color = (
-                                        "#22c55e"
-                                        if analytics.conversion_label == "likely"
-                                        else "#eab308"
-                                        if analytics.conversion_label == "possible"
-                                        else "#6b7280"
-                                    )
-                                    st.markdown(
-                                        f"**Conversion:** <span style='color:{conv_color}'>{analytics.conversion_label.upper()}</span> ({analytics.conversion_score:.0%})",
-                                        unsafe_allow_html=True,
-                                    )
+            with trans_col:
+                st.markdown("##### Transcript")
+                transcript = selected_record.get("transcript")
 
-                                if analytics.buying_signals:
-                                    st.markdown(
-                                        f"**Buying Signals:** {', '.join(analytics.buying_signals)}"
-                                    )
-                                if analytics.objections:
-                                    st.markdown(
-                                        f"**Objections:** {', '.join(analytics.objections)}"
-                                    )
+                if transcript:
+                    st.text_area(
+                        "Call Transcript",
+                        transcript,
+                        height=250,
+                        disabled=True,
+                        key=f"detail_transcript_{call_id}",
+                        label_visibility="collapsed",
+                    )
 
-                                st.info(f"**Summary:** {analytics.summary}")
+                    # AI Analytics
+                    if not sentiment and ANALYTICS_AVAILABLE:
+                        if st.button(
+                            "🤖 Analyze with AI", key=f"detail_analyze_{call_id}"
+                        ):
+                            with st.spinner("Analyzing transcript..."):
+                                try:
+                                    analytics = analyze_call_sync(transcript, duration)
 
-                                # Save to database
-                                db = get_db()
-                                with db.get_connection() as conn:
-                                    cursor = conn.cursor()
-                                    cursor.execute(
-                                        """
-                                        UPDATE call_history 
-                                        SET sentiment_score = ?, sentiment_label = ?, 
-                                            conversion_score = ?, conversion_label = ?,
-                                            call_summary = ?
-                                        WHERE id = ?
-                                        """,
-                                        (
-                                            analytics.sentiment_score,
-                                            analytics.sentiment_label,
-                                            analytics.conversion_score,
-                                            analytics.conversion_label,
-                                            analytics.summary,
-                                            call_id,
-                                        ),
-                                    )
-                                st.success("Analytics saved!")
-                            except Exception as e:
-                                st.error(f"Analysis failed: {e}")
+                                    # Show results
+                                    result_col1, result_col2 = st.columns(2)
+                                    with result_col1:
+                                        sent_color = (
+                                            "#22c55e"
+                                            if analytics.sentiment_label == "positive"
+                                            else "#ef4444"
+                                            if analytics.sentiment_label == "negative"
+                                            else "#eab308"
+                                        )
+                                        st.markdown(
+                                            f"**Sentiment:** <span style='color:{sent_color}'>{analytics.sentiment_label.upper()}</span> ({analytics.sentiment_score:.2f})",
+                                            unsafe_allow_html=True,
+                                        )
+                                    with result_col2:
+                                        conv_color = (
+                                            "#22c55e"
+                                            if analytics.conversion_label == "likely"
+                                            else "#eab308"
+                                            if analytics.conversion_label == "possible"
+                                            else "#6b7280"
+                                        )
+                                        st.markdown(
+                                            f"**Conversion:** <span style='color:{conv_color}'>{analytics.conversion_label.upper()}</span> ({analytics.conversion_score:.0%})",
+                                            unsafe_allow_html=True,
+                                        )
+
+                                    if analytics.buying_signals:
+                                        st.markdown(
+                                            f"**Buying Signals:** {', '.join(analytics.buying_signals)}"
+                                        )
+                                    if analytics.objections:
+                                        st.markdown(
+                                            f"**Objections:** {', '.join(analytics.objections)}"
+                                        )
+
+                                    st.info(f"**Summary:** {analytics.summary}")
+
+                                    # Save to database
+                                    db = get_db()
+                                    with db.get_connection() as conn:
+                                        cursor = conn.cursor()
+                                        cursor.execute(
+                                            """
+                                            UPDATE call_history 
+                                            SET sentiment_score = ?, sentiment_label = ?, 
+                                                conversion_score = ?, conversion_label = ?,
+                                                call_summary = ?
+                                            WHERE id = ?
+                                            """,
+                                            (
+                                                analytics.sentiment_score,
+                                                analytics.sentiment_label,
+                                                analytics.conversion_score,
+                                                analytics.conversion_label,
+                                                analytics.summary,
+                                                call_id,
+                                            ),
+                                        )
+                                    st.success("Analytics saved!")
+                                    time.sleep(1)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"Analysis failed: {e}")
+                    else:
+                        summary = selected_record.get("call_summary")
+                        if summary:
+                            st.info(f"**AI Summary:** {summary}")
                 else:
-                    summary = record.get("call_summary")
-                    if summary:
-                        st.info(f"**AI Summary:** {summary}")
+                    st.info("No transcript available for this call")
 
-            # Recording playback
-            recording_url = record.get("recording_url")
-            recording_path = record.get("recording_path")
+            with rec_col:
+                st.markdown("##### Recording")
+                recording_url = selected_record.get("recording_url")
+                recording_path = selected_record.get("recording_path")
 
-            if recording_url:
-                st.markdown("---")
-                st.markdown("**Recording:**")
-                try:
-                    recording_sid = recording_url.rstrip("/").split("/Recordings/")[-1]
-                    proxy_url = f"http://3.151.198.109:8080/recordings/{recording_sid}"
-                    st.audio(proxy_url, format="audio/mpeg")
-                    st.caption(f"[Download Recording]({proxy_url})")
-                except Exception as e:
-                    st.warning(f"Could not load recording: {e}")
-            elif recording_path:
-                from pathlib import Path
+                if recording_url:
+                    try:
+                        recording_sid = recording_url.rstrip("/").split("/Recordings/")[
+                            -1
+                        ]
+                        proxy_url = (
+                            f"http://3.151.198.109:8080/recordings/{recording_sid}"
+                        )
+                        st.audio(proxy_url, format="audio/mpeg")
+                        st.markdown(f"[Download Recording]({proxy_url})")
+                    except Exception as e:
+                        st.warning(f"Could not load recording: {e}")
+                elif recording_path:
+                    from pathlib import Path
 
-                if Path(recording_path).exists():
-                    st.markdown("---")
-                    st.markdown("**Recording:**")
-                    with open(recording_path, "rb") as f:
-                        st.audio(f.read(), format="audio/wav")
+                    if Path(recording_path).exists():
+                        with open(recording_path, "rb") as f:
+                            st.audio(f.read(), format="audio/wav")
+                        st.caption(f"Local file: {recording_path}")
+                    else:
+                        st.info("Recording file not found")
+                else:
+                    st.info("No recording available for this call")
+        else:
+            st.info("Selected call not found. It may have been deleted.")
+    else:
+        # No selection - show helper message
+        st.markdown(
+            """
+            <div style="
+                border: 2px dashed #d1d5db;
+                border-radius: 8px;
+                padding: 40px;
+                text-align: center;
+                color: #6b7280;
+                margin: 16px 0;
+            ">
+                <p style="font-size: 1.2em; margin-bottom: 8px;">No call selected</p>
+                <p>Select a call from the table above using the checkbox to view its transcript and recording</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # Bottom pagination
     st.markdown("---")
