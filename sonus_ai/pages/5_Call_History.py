@@ -39,6 +39,40 @@ st.set_page_config(
 apply_ios_styling()
 render_sidebar("Call History")
 
+# Custom CSS for sticky headers and improved visuals
+st.markdown(
+    """
+<style>
+/* Sticky table headers */
+.stDataFrame thead {
+    position: sticky;
+    top: 0;
+    background-color: white;
+    z-index: 1;
+}
+
+/* Improved chart containers */
+.stBarChart, .stLineChart {
+    border-radius: 8px;
+    padding: 10px;
+    background-color: rgba(0,0,0,0.02);
+}
+
+/* Filter preset expander */
+.streamlit-expanderHeader {
+    font-weight: 600;
+}
+
+/* Export options styling */
+.stRadio > div {
+    flex-direction: row;
+    gap: 10px;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
 # ==================== CACHED DATA FUNCTIONS ====================
 
 
@@ -206,9 +240,28 @@ if "ch_auto_refresh" not in st.session_state:
     st.session_state.ch_auto_refresh = False
 if "ch_last_refresh" not in st.session_state:
     st.session_state.ch_last_refresh = time.time()
+if "ch_filter_presets" not in st.session_state:
+    st.session_state.ch_filter_presets = {}
+if "ch_confirm_bulk" not in st.session_state:
+    st.session_state.ch_confirm_bulk = False
 
 # Pagination settings
 ITEMS_PER_PAGE = 25
+
+# Status icons for accessibility (color + icon)
+STATUS_ICONS = {
+    "completed": ("✅", "#22c55e"),
+    "answered": ("📞", "#22c55e"),
+    "busy": ("⏳", "#f59e0b"),
+    "no-answer": ("❌", "#ef4444"),
+    "failed": ("🚫", "#ef4444"),
+    "voicemail": ("📩", "#8b5cf6"),
+    "interested": ("🔥", "#22c55e"),
+    "neutral": ("😐", "#6b7280"),
+    "not_interested": ("👎", "#ef4444"),
+    "callback": ("📅", "#3b82f6"),
+    "dnc": ("🚫", "#ef4444"),
+}
 
 # ==================== PAGE HEADER ====================
 
@@ -315,6 +368,82 @@ with row2_col4:
     )
 
 st.markdown("---")
+
+# ==================== FILTER PRESETS ====================
+
+with st.expander("💾 Filter Presets", expanded=False):
+    preset_col1, preset_col2, preset_col3 = st.columns([2, 2, 2])
+
+    with preset_col1:
+        preset_name = st.text_input(
+            "Preset Name",
+            placeholder="e.g., 'Last Week Completed'",
+            key="preset_name_input",
+        )
+        if st.button("Save Current Filters", use_container_width=True):
+            if preset_name:
+                st.session_state.ch_filter_presets[preset_name] = {
+                    "status": status_filter,
+                    "disposition": disposition_filter,
+                    "campaign": selected_campaign,
+                    "agent": selected_agent,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "phone": phone_search,
+                    "sort": sort_by,
+                }
+                st.success(f"Saved preset '{preset_name}'")
+                st.rerun()
+            else:
+                st.warning("Enter a preset name first")
+
+    with preset_col2:
+        if st.session_state.ch_filter_presets:
+            preset_to_load = st.selectbox(
+                "Load Preset",
+                ["Select..."] + list(st.session_state.ch_filter_presets.keys()),
+                key="preset_select",
+            )
+            if (
+                st.button("Apply Preset", use_container_width=True)
+                and preset_to_load != "Select..."
+            ):
+                preset = st.session_state.ch_filter_presets[preset_to_load]
+                st.session_state.filter_status = preset["status"]
+                st.session_state.filter_disposition = preset["disposition"]
+                st.session_state.filter_campaign = preset["campaign"]
+                st.session_state.filter_agent = preset["agent"]
+                st.session_state.filter_date_from = preset["date_from"]
+                st.session_state.filter_date_to = preset["date_to"]
+                st.session_state.filter_phone = preset["phone"]
+                st.session_state.filter_sort = preset["sort"]
+                st.rerun()
+        else:
+            st.info("No saved presets yet")
+
+    with preset_col3:
+        if st.session_state.ch_filter_presets:
+            preset_to_delete = st.selectbox(
+                "Delete Preset",
+                ["Select..."] + list(st.session_state.ch_filter_presets.keys()),
+                key="preset_delete_select",
+            )
+            if (
+                st.button("Delete Preset", type="secondary", use_container_width=True)
+                and preset_to_delete != "Select..."
+            ):
+                del st.session_state.ch_filter_presets[preset_to_delete]
+                st.success(f"Deleted preset '{preset_to_delete}'")
+                st.rerun()
+
+# ==================== DATE VALIDATION ====================
+
+# Validate date range
+if date_from and date_to and date_from > date_to:
+    st.error(
+        "⚠️ Invalid date range: 'Date From' cannot be after 'Date To'. Please adjust your dates."
+    )
+    st.stop()
 
 # ==================== FETCH DATA ====================
 
@@ -429,15 +558,22 @@ if call_records:
             st.rerun()
 
     with bulk_col2:
+        selected_count = len(st.session_state.ch_selected)
         analyze_btn = st.button(
-            f"🤖 Analyze Selected ({len(st.session_state.ch_selected)})",
-            disabled=len(st.session_state.ch_selected) == 0 or not ANALYTICS_AVAILABLE,
+            f"🤖 Analyze Selected ({selected_count})",
+            disabled=selected_count == 0 or not ANALYTICS_AVAILABLE,
         )
 
     with bulk_col3:
         export_btn = st.button(
-            f"📥 Export Selected ({len(st.session_state.ch_selected)})",
-            disabled=len(st.session_state.ch_selected) == 0,
+            f"📥 Export Selected ({selected_count})",
+            disabled=selected_count == 0,
+        )
+
+    # Warning for large bulk operations
+    if selected_count > 100:
+        st.warning(
+            f"⚠️ You have {selected_count} calls selected. Bulk operations may take several minutes."
         )
 
     # Handle bulk analyze
@@ -445,6 +581,18 @@ if call_records:
         selected_records = [
             r for r in call_records if r.get("id") in st.session_state.ch_selected
         ]
+
+        # Confirmation for large batches
+        if len(selected_records) > 100 and not st.session_state.ch_confirm_bulk:
+            st.warning(
+                f"You are about to analyze {len(selected_records)} calls. This may take several minutes."
+            )
+            if st.button("✅ Confirm Analysis", type="primary"):
+                st.session_state.ch_confirm_bulk = True
+                st.rerun()
+            st.stop()
+
+        st.session_state.ch_confirm_bulk = False  # Reset for next time
         progress_bar = st.progress(0)
         status_text = st.empty()
 
@@ -494,41 +642,104 @@ if call_records:
         time.sleep(1)
         st.rerun()
 
-    # Handle bulk export
+    # Handle bulk export with format options
     if export_btn:
         selected_records = [
             r for r in call_records if r.get("id") in st.session_state.ch_selected
         ]
 
-        # Build export dataframe
-        export_data = []
-        for r in selected_records:
-            export_data.append(
-                {
-                    "ID": r.get("id"),
-                    "Phone": r.get("phone"),
-                    "Date": r.get("created_at"),
-                    "Duration (s)": r.get("duration"),
-                    "Status": r.get("disposition"),
-                    "Campaign": campaign_dict.get(r.get("campaign_id"), "N/A"),
-                    "Agent": agent_dict.get(r.get("bot_id"), "N/A"),
-                    "Sentiment": r.get("sentiment_label", ""),
-                    "Conversion": r.get("conversion_label", ""),
-                    "Summary": r.get("call_summary", ""),
-                    "Transcript": r.get("transcript", ""),
-                }
-            )
+        # Export options
+        with st.expander("📁 Export Options", expanded=True):
+            exp_col1, exp_col2 = st.columns(2)
 
-        export_df = pd.DataFrame(export_data)
-        csv_buffer = io.StringIO()
-        export_df.to_csv(csv_buffer, index=False)
+            with exp_col1:
+                export_format = st.radio(
+                    "Format",
+                    ["CSV", "JSON", "Excel"],
+                    horizontal=True,
+                    key="export_format",
+                )
 
-        st.download_button(
-            label="Download CSV",
-            data=csv_buffer.getvalue(),
-            file_name=f"call_history_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-            mime="text/csv",
-        )
+            with exp_col2:
+                all_fields = [
+                    "ID",
+                    "Phone",
+                    "Date",
+                    "Duration",
+                    "Status",
+                    "Campaign",
+                    "Agent",
+                    "Sentiment",
+                    "Conversion",
+                    "Summary",
+                    "Transcript",
+                ]
+                export_fields = st.multiselect(
+                    "Fields to Export",
+                    all_fields,
+                    default=[
+                        "ID",
+                        "Phone",
+                        "Date",
+                        "Duration",
+                        "Status",
+                        "Campaign",
+                        "Agent",
+                    ],
+                    key="export_fields",
+                )
+
+            # Build export dataframe based on selected fields
+            export_data = []
+            field_map = {
+                "ID": lambda r: r.get("id"),
+                "Phone": lambda r: r.get("phone"),
+                "Date": lambda r: r.get("created_at"),
+                "Duration": lambda r: r.get("duration"),
+                "Status": lambda r: r.get("disposition"),
+                "Campaign": lambda r: campaign_dict.get(r.get("campaign_id"), "N/A"),
+                "Agent": lambda r: agent_dict.get(r.get("bot_id"), "N/A"),
+                "Sentiment": lambda r: r.get("sentiment_label", ""),
+                "Conversion": lambda r: r.get("conversion_label", ""),
+                "Summary": lambda r: r.get("call_summary", ""),
+                "Transcript": lambda r: r.get("transcript", ""),
+            }
+
+            for r in selected_records:
+                row = {field: field_map[field](r) for field in export_fields}
+                export_data.append(row)
+
+            export_df = pd.DataFrame(export_data)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+            if export_format == "CSV":
+                csv_buffer = io.StringIO()
+                export_df.to_csv(csv_buffer, index=False)
+                st.download_button(
+                    label="⬇️ Download CSV",
+                    data=csv_buffer.getvalue(),
+                    file_name=f"call_history_{timestamp}.csv",
+                    mime="text/csv",
+                )
+            elif export_format == "JSON":
+                import json
+
+                json_data = json.dumps(export_data, indent=2, default=str)
+                st.download_button(
+                    label="⬇️ Download JSON",
+                    data=json_data,
+                    file_name=f"call_history_{timestamp}.json",
+                    mime="application/json",
+                )
+            elif export_format == "Excel":
+                excel_buffer = io.BytesIO()
+                export_df.to_excel(excel_buffer, index=False, engine="openpyxl")
+                st.download_button(
+                    label="⬇️ Download Excel",
+                    data=excel_buffer.getvalue(),
+                    file_name=f"call_history_{timestamp}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
 
     st.markdown("---")
 
