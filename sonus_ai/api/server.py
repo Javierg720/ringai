@@ -8,6 +8,7 @@ Includes real-time event broadcasting via WebSocket for dashboard updates.
 import asyncio
 import json
 import os
+import secrets
 import uuid
 import uvicorn
 import logging
@@ -15,9 +16,18 @@ import httpx
 from contextlib import asynccontextmanager
 from typing import Optional, Set
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request
+from fastapi import (
+    FastAPI,
+    WebSocket,
+    WebSocketDisconnect,
+    Query,
+    Request,
+    Depends,
+    HTTPException,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.websockets import WebSocketState
 
 from api.webhooks import router as voice_router
@@ -37,6 +47,102 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 log = logging.getLogger(__name__)
+
+# =============================================================================
+# API TOKEN AUTHENTICATION
+# =============================================================================
+
+# Generate a secure default token if not provided (32 bytes = 64 hex chars)
+_default_token = secrets.token_hex(32)
+API_TOKEN = os.environ.get("API_TOKEN", _default_token)
+
+# Log token status on startup (don't log the actual token for security)
+if os.environ.get("API_TOKEN"):
+    log.info("API_TOKEN loaded from environment variable")
+else:
+    log.warning(
+        f"API_TOKEN not set in environment. Generated secure default token. "
+        f"Set API_TOKEN environment variable for production. "
+        f"Default token (first 8 chars): {_default_token[:8]}..."
+    )
+
+# Security scheme for Bearer token
+security = HTTPBearer(auto_error=False)
+
+
+def get_client_ip(request: Request) -> str:
+    """Extract client IP address, respecting proxy headers."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+async def verify_api_token(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> bool:
+    """
+    Verify API token from Bearer header or X-API-Key header.
+
+    Supports two authentication methods:
+    1. Authorization: Bearer <token>
+    2. X-API-Key: <token>
+
+    Returns True if authenticated, raises HTTPException otherwise.
+    """
+    import hmac
+
+    client_ip = get_client_ip(request)
+    token = None
+    auth_method = None
+
+    # Check Bearer token first
+    if credentials and credentials.credentials:
+        token = credentials.credentials
+        auth_method = "Bearer"
+
+    # Fall back to X-API-Key header
+    if not token:
+        token = request.headers.get("X-API-Key")
+        if token:
+            auth_method = "X-API-Key"
+
+    # No token provided
+    if not token:
+        log.warning(
+            f"AUTH_FAILURE: Missing token for {request.method} {request.url.path} "
+            f"from IP {client_ip}"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "error": "unauthorized",
+                "message": "Missing authentication. Provide 'Authorization: Bearer <token>' or 'X-API-Key: <token>' header.",
+            },
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Validate token using constant-time comparison
+    if not hmac.compare_digest(token.encode(), API_TOKEN.encode()):
+        log.warning(
+            f"AUTH_FAILURE: Invalid {auth_method} token for {request.method} {request.url.path} "
+            f"from IP {client_ip} (token prefix: {token[:8] if len(token) >= 8 else token}...)"
+        )
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "error": "unauthorized",
+                "message": "Invalid authentication token.",
+            },
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    log.debug(
+        f"AUTH_SUCCESS: {auth_method} token verified for {request.url.path} from IP {client_ip}"
+    )
+    return True
+
 
 # Graceful shutdown configuration
 GRACEFUL_SHUTDOWN_TIMEOUT = 30  # Maximum seconds to wait for calls to complete
@@ -878,12 +984,12 @@ async def get_recording(recording_sid: str):
 
 
 # =============================================================================
-# CAMPAIGN MANAGEMENT ENDPOINTS
+# CAMPAIGN MANAGEMENT ENDPOINTS (Protected by API Token)
 # =============================================================================
 
 
 @app.post("/dialer/campaigns/{campaign_id}/start")
-async def start_campaign(campaign_id: int):
+async def start_campaign(campaign_id: int, _auth: bool = Depends(verify_api_token)):
     """
     Start a campaign - loads from database and starts dialing.
 
@@ -983,7 +1089,7 @@ async def start_campaign(campaign_id: int):
 
 
 @app.post("/dialer/campaigns/{campaign_id}/pause")
-async def pause_campaign(campaign_id: int):
+async def pause_campaign(campaign_id: int, _auth: bool = Depends(verify_api_token)):
     """Pause a running campaign."""
     from core.dialer import get_dialer
     from utils.storage import get_db
@@ -1005,7 +1111,7 @@ async def pause_campaign(campaign_id: int):
 
 
 @app.post("/dialer/campaigns/{campaign_id}/stop")
-async def stop_campaign(campaign_id: int):
+async def stop_campaign(campaign_id: int, _auth: bool = Depends(verify_api_token)):
     """Stop a campaign completely."""
     from core.dialer import get_dialer
     from utils.storage import get_db
@@ -1030,7 +1136,7 @@ async def stop_campaign(campaign_id: int):
 
 
 @app.get("/dialer/status")
-async def get_dialer_status():
+async def get_dialer_status(_auth: bool = Depends(verify_api_token)):
     """Get dialer status including campaigns and bots."""
     from core.dialer import get_dialer
 
@@ -1067,7 +1173,11 @@ async def get_dialer_status():
 
 
 @app.post("/dialer/settings")
-async def update_dialer_settings(max_bots: int = None, ratio: float = None):
+async def update_dialer_settings(
+    max_bots: Optional[int] = None,
+    ratio: Optional[float] = None,
+    _auth: bool = Depends(verify_api_token),
+):
     """Update dialer settings like max concurrent bots."""
     from core.dialer import get_dialer
 
@@ -1086,7 +1196,7 @@ async def update_dialer_settings(max_bots: int = None, ratio: float = None):
 
 
 @app.get("/dialer/settings")
-async def get_dialer_settings():
+async def get_dialer_settings(_auth: bool = Depends(verify_api_token)):
     """Get current dialer settings."""
     from core.dialer import get_dialer
 

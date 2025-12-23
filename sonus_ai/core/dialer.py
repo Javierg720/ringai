@@ -25,17 +25,23 @@ import pytz
 
 from utils.logging import get_logger, bind_context, clear_context
 
-# ========== Input Validation Constants ==========
+# ========== Input Validation Constants (WHITELIST APPROACH) ==========
 PHONE_MIN_DIGITS = 10
 PHONE_MAX_DIGITS = 15
-# Characters allowed in phone numbers (digits, +, -, spaces, parentheses)
-PHONE_ALLOWED_CHARS = set("0123456789+-() ")
-# E.164 format regex: +[country code][number] where total is 1-15 digits
-E164_PATTERN = re.compile(r"^\+[1-9]\d{0,14}$")
-# US 10-digit pattern
-US_PHONE_PATTERN = re.compile(r"^\d{10}$")
-# Characters that could be used for command injection
-DANGEROUS_CHARS = set(";|&$`\\\"'<>{}[]!#*?~\n\r\t")
+
+# Whitelist patterns - ONLY these formats are allowed (prevents command injection)
+# Phone number: optional + prefix followed by 10-15 digits only
+PHONE_WHITELIST_PATTERN = re.compile(r"^\+?[0-9]{10,15}$")
+# E.164 format: + followed by 10-15 digits
+E164_WHITELIST_PATTERN = re.compile(r"^\+[0-9]{10,15}$")
+# Alphanumeric caller ID (for internal names): letters, numbers, max 32 chars
+ALPHANUMERIC_CALLER_ID_PATTERN = re.compile(r"^[a-zA-Z0-9]{1,32}$")
+# Extension whitelist: alphanumeric with underscore/hyphen, 1-32 chars
+EXTENSION_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+# Context whitelist: alphanumeric with underscore/hyphen, 1-64 chars
+CONTEXT_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+# Trunk name whitelist: alphanumeric with underscore/hyphen, 1-32 chars
+TRUNK_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
 
 class InputValidationError(ValueError):
@@ -46,7 +52,10 @@ class InputValidationError(ValueError):
 
 def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
     """
-    Validate and normalize a phone number.
+    Validate and normalize a phone number using WHITELIST approach.
+
+    Only allows digits 0-9 and optional + prefix, length 10-15 digits.
+    This prevents command injection by rejecting any non-whitelisted characters.
 
     Args:
         phone: Raw phone number string
@@ -60,19 +69,39 @@ def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
     if not isinstance(phone, str):
         return False, "", f"Phone number must be a string, got {type(phone).__name__}"
 
-    # Check for dangerous characters (command injection prevention)
-    dangerous_found = DANGEROUS_CHARS.intersection(set(phone))
-    if dangerous_found:
-        return False, "", f"Phone number contains invalid characters: {dangerous_found}"
+    # Strip whitespace only
+    phone = phone.strip()
 
-    # Remove all non-digit characters for normalization
-    normalized = re.sub(r"\D", "", phone)
+    # WHITELIST CHECK FIRST: Reject if contains ANY non-whitelisted characters
+    # Only allow: digits, +, and common separators (-, space, parens, dots) for flexibility
+    # Then we extract just digits for the normalized form
+    allowed_chars_pattern = re.compile(r"^[\+0-9()\-\.\s]+$")
+    if not allowed_chars_pattern.match(phone):
+        return (
+            False,
+            "",
+            "Phone number rejected: contains invalid characters. Only digits, +, -, (), ., and spaces allowed.",
+        )
 
-    # Handle US numbers with country code
-    if len(normalized) == 11 and normalized.startswith("1"):
-        normalized = normalized[1:]
+    # Extract only digits for normalization
+    digits_only = re.sub(r"[^0-9]", "", phone)
 
-    # Validate length
+    # Handle US numbers with country code (11 digits starting with 1)
+    if len(digits_only) == 11 and digits_only.startswith("1"):
+        digits_only = digits_only[1:]
+
+    # Build normalized form
+    normalized = digits_only
+
+    # WHITELIST CHECK: Must match strict digit pattern
+    if not PHONE_WHITELIST_PATTERN.match(normalized):
+        return (
+            False,
+            "",
+            f"Phone number rejected: must be 10-15 digits only (got {len(digits_only)} digits)",
+        )
+
+    # Validate length explicitly
     if len(normalized) < PHONE_MIN_DIGITS:
         return (
             False,
@@ -92,7 +121,14 @@ def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
 
 def validate_caller_id(caller_id: str) -> Tuple[bool, str]:
     """
-    Validate caller ID format (must be valid E.164 or empty for default).
+    Validate caller ID format using WHITELIST approach.
+
+    Allowed formats:
+    - E.164: + followed by 10-15 digits
+    - Alphanumeric: letters and numbers only, max 32 chars (for internal names)
+    - Empty string (uses default)
+
+    This prevents command injection by rejecting any non-whitelisted characters.
 
     Args:
         caller_id: Caller ID string
@@ -106,43 +142,39 @@ def validate_caller_id(caller_id: str) -> Tuple[bool, str]:
     if not isinstance(caller_id, str):
         return False, f"Caller ID must be a string, got {type(caller_id).__name__}"
 
-    # Check for dangerous characters
-    dangerous_found = DANGEROUS_CHARS.intersection(set(caller_id))
-    if dangerous_found:
-        return False, f"Caller ID contains invalid characters: {dangerous_found}"
+    # Strip whitespace
+    caller_id = caller_id.strip()
 
-    # E.164: +[country][number] where number is 1-14 digits
-    if E164_PATTERN.match(caller_id):
+    # WHITELIST CHECK 1: E.164 format (+ followed by 10-15 digits)
+    if E164_WHITELIST_PATTERN.match(caller_id):
         return True, "OK"
 
-    # US 10-digit (will be converted to +1XXXXXXXXXX)
-    if US_PHONE_PATTERN.match(caller_id):
-        return True, "OK"
-
-    # US 11-digit with country code
-    if re.match(r"^1\d{10}$", caller_id):
+    # WHITELIST CHECK 2: Alphanumeric internal name (letters/numbers only, max 32 chars)
+    if ALPHANUMERIC_CALLER_ID_PATTERN.match(caller_id):
         return True, "OK"
 
     return (
         False,
-        f"Invalid caller_id format: '{caller_id}'. Must be E.164 format (+1234567890) or 10-digit US number",
+        f"Invalid caller_id format: '{caller_id}'. Must be E.164 format (+XXXXXXXXXXX with 10-15 digits) or alphanumeric (max 32 chars)",
     )
 
 
-def sanitize_for_asterisk(value: str) -> str:
+def sanitize_for_asterisk(value: str, value_type: str = "phone") -> str:
     """
-    Sanitize a string value before passing to Asterisk CLI.
+    Validate a string value for Asterisk CLI using WHITELIST approach.
 
-    Removes or escapes characters that could be used for command injection.
+    REJECTS (does not sanitize) any value that doesn't match the whitelist.
+    This prevents command injection by only allowing known-safe patterns.
 
     Args:
         value: Raw string value
+        value_type: Type of value - "phone", "extension", or "context"
 
     Returns:
-        Sanitized string safe for Asterisk CLI
+        The original value if it passes whitelist validation
 
     Raises:
-        InputValidationError: If value contains dangerous patterns
+        InputValidationError: If value doesn't match the whitelist pattern
     """
     if not value:
         return ""
@@ -152,43 +184,47 @@ def sanitize_for_asterisk(value: str) -> str:
             f"Value must be a string, got {type(value).__name__}"
         )
 
-    # Check for obvious command injection patterns
-    injection_patterns = [
-        "$(",
-        "`",
-        "&&",
-        "||",
-        ";",
-        "|",
-        ">",
-        "<",
-        "\n",
-        "\r",
-        "\\",
-        "'",
-        '"',
-        "{",
-        "}",
-    ]
+    # Strip whitespace
+    value = value.strip()
 
-    for pattern in injection_patterns:
-        if pattern in value:
-            raise InputValidationError(f"Value contains dangerous pattern: '{pattern}'")
+    # WHITELIST VALIDATION based on type - REJECT if no match
+    if value_type == "phone":
+        # Phone numbers: optional + followed by 10-15 digits only
+        if not PHONE_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Phone number rejected: must match pattern +?[0-9]{{10,15}}, got '{value}'"
+            )
+    elif value_type == "extension":
+        # Extensions: alphanumeric with underscore/hyphen, 1-32 chars
+        if not EXTENSION_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Extension rejected: must match pattern [a-zA-Z0-9_-]{{1,32}}, got '{value}'"
+            )
+    elif value_type == "context":
+        # Contexts: alphanumeric with underscore/hyphen, 1-64 chars
+        if not CONTEXT_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Context rejected: must match pattern [a-zA-Z0-9_-]{{1,64}}, got '{value}'"
+            )
+    elif value_type == "trunk":
+        # Trunk names: alphanumeric with underscore/hyphen, 1-32 chars
+        if not TRUNK_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Trunk name rejected: must match pattern [a-zA-Z0-9_-]{{1,32}}, got '{value}'"
+            )
+    else:
+        raise InputValidationError(f"Unknown value_type: {value_type}")
 
-    # Remove any remaining dangerous characters
-    sanitized = "".join(c for c in value if c not in DANGEROUS_CHARS)
-
-    # Limit length to prevent buffer issues
-    max_length = 256
-    if len(sanitized) > max_length:
-        sanitized = sanitized[:max_length]
-
-    return sanitized
+    # Value passed whitelist - return as-is (no sanitization needed)
+    return value
 
 
 def validate_extension(extension: str) -> Tuple[bool, str]:
     """
-    Validate Asterisk extension format.
+    Validate Asterisk extension format using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 32 characters.
 
     Args:
         extension: Extension string
@@ -202,19 +238,25 @@ def validate_extension(extension: str) -> Tuple[bool, str]:
     if not isinstance(extension, str):
         return False, f"Extension must be a string, got {type(extension).__name__}"
 
-    # Extensions should be alphanumeric only
-    if not re.match(r"^[a-zA-Z0-9_-]+$", extension):
-        return False, f"Invalid extension format: '{extension}'. Must be alphanumeric"
+    # Strip whitespace
+    extension = extension.strip()
 
-    if len(extension) > 32:
-        return False, f"Extension too long: {len(extension)} chars (maximum 32)"
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-32 chars
+    if not EXTENSION_WHITELIST_PATTERN.match(extension):
+        return (
+            False,
+            f"Extension rejected: must be alphanumeric with _/- only, 1-32 chars. Got: '{extension}'",
+        )
 
     return True, "OK"
 
 
 def validate_context(context: str) -> Tuple[bool, str]:
     """
-    Validate Asterisk context format.
+    Validate Asterisk context format using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 64 characters.
 
     Args:
         context: Context string
@@ -228,15 +270,47 @@ def validate_context(context: str) -> Tuple[bool, str]:
     if not isinstance(context, str):
         return False, f"Context must be a string, got {type(context).__name__}"
 
-    # Contexts should be alphanumeric with hyphens/underscores only
-    if not re.match(r"^[a-zA-Z0-9_-]+$", context):
+    # Strip whitespace
+    context = context.strip()
+
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-64 chars
+    if not CONTEXT_WHITELIST_PATTERN.match(context):
         return (
             False,
-            f"Invalid context format: '{context}'. Must be alphanumeric with hyphens/underscores",
+            f"Context rejected: must be alphanumeric with _/- only, 1-64 chars. Got: '{context}'",
         )
 
-    if len(context) > 64:
-        return False, f"Context too long: {len(context)} chars (maximum 64)"
+    return True, "OK"
+
+
+def validate_trunk_name(trunk: str) -> Tuple[bool, str]:
+    """
+    Validate Asterisk trunk name using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 32 characters.
+
+    Args:
+        trunk: Trunk name string
+
+    Returns:
+        Tuple of (is_valid, error_message)
+    """
+    if not trunk:
+        return False, "Trunk name cannot be empty"
+
+    if not isinstance(trunk, str):
+        return False, f"Trunk name must be a string, got {type(trunk).__name__}"
+
+    # Strip whitespace
+    trunk = trunk.strip()
+
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-32 chars
+    if not TRUNK_WHITELIST_PATTERN.match(trunk):
+        return (
+            False,
+            f"Trunk name rejected: must be alphanumeric with _/- only, 1-32 chars. Got: '{trunk}'",
+        )
 
     return True, "OK"
 
@@ -268,6 +342,9 @@ CALLING_HOURS_END = dt_time(21, 0)  # 9:00 PM local
 # Telephony manager - supports both SignalWire Cloud and Asterisk/VoIP Studio
 import os
 
+# Redis persistence (optional - toggle with REDIS_ENABLED env var)
+REDIS_ENABLED = os.getenv("REDIS_ENABLED", "false").lower() == "true"
+
 # Bot pool configuration - configurable via environment variable
 DEFAULT_MAX_BOTS = int(
     os.getenv("MAX_BOTS", "100")
@@ -292,7 +369,364 @@ else:
 from core.compliance import get_compliance_checker
 from utils.storage import get_db
 
+# Redis client for optional state persistence
+from utils.redis_client import get_redis_client, REDIS_ENABLED
+
 log = get_logger(__name__)
+
+
+# ========== Circuit Breaker Pattern ==========
+
+
+class CircuitState(Enum):
+    """Circuit breaker states"""
+
+    CLOSED = "closed"  # Normal operation - requests pass through
+    OPEN = "open"  # Failing - requests blocked
+    HALF_OPEN = "half_open"  # Testing - limited requests allowed
+
+
+class CircuitBreakerOpenError(Exception):
+    """Raised when circuit breaker is open and blocks an operation."""
+
+    pass
+
+
+class CircuitBreaker:
+    """
+    Circuit breaker pattern implementation for resilient external service calls.
+
+    States:
+    - CLOSED: Normal operation, all requests pass through
+    - OPEN: Circuit tripped due to failures, all requests fail fast
+    - HALF_OPEN: Testing if service recovered, limited requests allowed
+
+    Transitions:
+    - CLOSED -> OPEN: After failure_threshold consecutive failures
+    - OPEN -> HALF_OPEN: After recovery_timeout seconds
+    - HALF_OPEN -> CLOSED: After success_threshold consecutive successes
+    - HALF_OPEN -> OPEN: On any failure
+    """
+
+    def __init__(
+        self,
+        name: str,
+        failure_threshold: int = 5,
+        recovery_timeout: float = 30.0,
+        success_threshold: int = 2,
+        backoff_base: float = 1.0,
+        backoff_max: float = 30.0,
+    ):
+        """
+        Initialize circuit breaker.
+
+        Args:
+            name: Circuit breaker name for logging/metrics
+            failure_threshold: Consecutive failures to trip circuit (default: 5)
+            recovery_timeout: Seconds before testing recovery (default: 30)
+            success_threshold: Successes in HALF_OPEN to close circuit (default: 2)
+            backoff_base: Base seconds for exponential backoff (default: 1)
+            backoff_max: Maximum backoff seconds (default: 30)
+        """
+        self.name = name
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout = recovery_timeout
+        self.success_threshold = success_threshold
+        self.backoff_base = backoff_base
+        self.backoff_max = backoff_max
+
+        # State tracking
+        self._state = CircuitState.CLOSED
+        self._failure_count = 0
+        self._success_count = 0
+        self._last_failure_time: Optional[float] = None
+        self._last_state_change: float = time.time()
+
+        # Metrics
+        self._trip_count = 0
+        self._total_failures = 0
+        self._total_successes = 0
+        self._total_blocked = 0
+
+        # Lock for thread safety
+        self._lock = asyncio.Lock()
+
+        log.info(
+            "circuit_breaker_created",
+            name=name,
+            failure_threshold=failure_threshold,
+            recovery_timeout=recovery_timeout,
+            success_threshold=success_threshold,
+        )
+
+    @property
+    def state(self) -> CircuitState:
+        """Get current circuit state."""
+        return self._state
+
+    @property
+    def is_closed(self) -> bool:
+        """Check if circuit is closed (normal operation)."""
+        return self._state == CircuitState.CLOSED
+
+    @property
+    def is_open(self) -> bool:
+        """Check if circuit is open (failing)."""
+        return self._state == CircuitState.OPEN
+
+    @property
+    def is_half_open(self) -> bool:
+        """Check if circuit is half-open (testing)."""
+        return self._state == CircuitState.HALF_OPEN
+
+    @property
+    def trip_count(self) -> int:
+        """Number of times circuit has tripped."""
+        return self._trip_count
+
+    def get_metrics(self) -> Dict[str, Any]:
+        """Get circuit breaker metrics."""
+        return {
+            "name": self.name,
+            "state": self._state.value,
+            "failure_count": self._failure_count,
+            "success_count": self._success_count,
+            "trip_count": self._trip_count,
+            "total_failures": self._total_failures,
+            "total_successes": self._total_successes,
+            "total_blocked": self._total_blocked,
+            "last_failure_time": self._last_failure_time,
+            "seconds_since_state_change": time.time() - self._last_state_change,
+        }
+
+    def _calculate_backoff(self, attempt: int) -> float:
+        """
+        Calculate exponential backoff delay.
+
+        Backoff schedule: 1s, 2s, 4s, 8s, ... up to max (default 30s)
+
+        Args:
+            attempt: Attempt number (0-based)
+
+        Returns:
+            Backoff delay in seconds
+        """
+        delay = self.backoff_base * (2**attempt)
+        return min(delay, self.backoff_max)
+
+    async def _check_state_transition(self) -> None:
+        """Check and perform state transitions based on timeouts."""
+        if self._state == CircuitState.OPEN:
+            # Check if recovery timeout has elapsed
+            if self._last_failure_time:
+                elapsed = time.time() - self._last_failure_time
+                if elapsed >= self.recovery_timeout:
+                    self._state = CircuitState.HALF_OPEN
+                    self._success_count = 0
+                    self._last_state_change = time.time()
+                    log.info(
+                        "circuit_breaker_half_open",
+                        name=self.name,
+                        elapsed_seconds=elapsed,
+                    )
+
+    async def can_execute(self) -> bool:
+        """
+        Check if request can be executed.
+
+        Returns:
+            True if request can proceed, False if blocked
+        """
+        async with self._lock:
+            await self._check_state_transition()
+
+            if self._state == CircuitState.CLOSED:
+                return True
+            elif self._state == CircuitState.HALF_OPEN:
+                # Allow limited requests in half-open state
+                return True
+            else:  # OPEN
+                self._total_blocked += 1
+                return False
+
+    async def record_success(self) -> None:
+        """Record a successful operation."""
+        async with self._lock:
+            self._total_successes += 1
+            self._failure_count = 0  # Reset consecutive failures
+
+            if self._state == CircuitState.HALF_OPEN:
+                self._success_count += 1
+                if self._success_count >= self.success_threshold:
+                    # Transition to CLOSED
+                    self._state = CircuitState.CLOSED
+                    self._success_count = 0
+                    self._last_state_change = time.time()
+                    log.info(
+                        "circuit_breaker_closed",
+                        name=self.name,
+                        reason="success_threshold_reached",
+                    )
+
+    async def record_failure(self) -> None:
+        """Record a failed operation."""
+        async with self._lock:
+            self._total_failures += 1
+            self._failure_count += 1
+            self._last_failure_time = time.time()
+
+            if self._state == CircuitState.HALF_OPEN:
+                # Any failure in half-open trips back to open
+                self._state = CircuitState.OPEN
+                self._trip_count += 1
+                self._last_state_change = time.time()
+                log.warning(
+                    "circuit_breaker_tripped",
+                    name=self.name,
+                    reason="failure_in_half_open",
+                    trip_count=self._trip_count,
+                )
+            elif self._state == CircuitState.CLOSED:
+                if self._failure_count >= self.failure_threshold:
+                    # Trip the circuit
+                    self._state = CircuitState.OPEN
+                    self._trip_count += 1
+                    self._last_state_change = time.time()
+                    log.warning(
+                        "circuit_breaker_tripped",
+                        name=self.name,
+                        reason="failure_threshold_reached",
+                        failure_count=self._failure_count,
+                        trip_count=self._trip_count,
+                    )
+
+    async def execute(
+        self,
+        func,
+        *args,
+        fallback=None,
+        **kwargs,
+    ):
+        """
+        Execute a function with circuit breaker protection.
+
+        Args:
+            func: Async function to execute
+            *args: Function arguments
+            fallback: Value to return if circuit is open (default: None)
+            **kwargs: Function keyword arguments
+
+        Returns:
+            Function result or fallback value
+
+        Raises:
+            CircuitBreakerOpenError: If circuit is open and no fallback provided
+        """
+        if not await self.can_execute():
+            log.warning(
+                "circuit_breaker_blocked",
+                name=self.name,
+                state=self._state.value,
+                total_blocked=self._total_blocked,
+            )
+            if fallback is not None:
+                return fallback
+            raise CircuitBreakerOpenError(
+                f"Circuit breaker '{self.name}' is OPEN - operation blocked"
+            )
+
+        try:
+            result = await func(*args, **kwargs)
+            await self.record_success()
+            return result
+        except Exception as e:
+            await self.record_failure()
+            log.warning(
+                "circuit_breaker_failure",
+                name=self.name,
+                error=str(e),
+                failure_count=self._failure_count,
+            )
+            raise
+
+    async def execute_with_retry(
+        self,
+        func,
+        *args,
+        max_retries: int = 3,
+        fallback=None,
+        **kwargs,
+    ):
+        """
+        Execute a function with circuit breaker and exponential backoff retry.
+
+        Args:
+            func: Async function to execute
+            *args: Function arguments
+            max_retries: Maximum retry attempts (default: 3)
+            fallback: Value to return if all retries fail (default: None)
+            **kwargs: Function keyword arguments
+
+        Returns:
+            Function result or fallback value
+        """
+        last_exception = None
+
+        for attempt in range(max_retries + 1):
+            if not await self.can_execute():
+                log.warning(
+                    "circuit_breaker_blocked",
+                    name=self.name,
+                    state=self._state.value,
+                    attempt=attempt,
+                )
+                if fallback is not None:
+                    return fallback
+                raise CircuitBreakerOpenError(
+                    f"Circuit breaker '{self.name}' is OPEN - operation blocked"
+                )
+
+            try:
+                result = await func(*args, **kwargs)
+                await self.record_success()
+                return result
+            except Exception as e:
+                last_exception = e
+                await self.record_failure()
+
+                if attempt < max_retries:
+                    backoff = self._calculate_backoff(attempt)
+                    log.warning(
+                        "circuit_breaker_retry",
+                        name=self.name,
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        backoff_seconds=backoff,
+                        error=str(e),
+                    )
+                    await asyncio.sleep(backoff)
+                else:
+                    log.error(
+                        "circuit_breaker_exhausted",
+                        name=self.name,
+                        max_retries=max_retries,
+                        error=str(e),
+                    )
+
+        # All retries exhausted
+        if fallback is not None:
+            return fallback
+        if last_exception:
+            raise last_exception
+        return None
+
+    def reset(self) -> None:
+        """Manually reset circuit breaker to CLOSED state."""
+        self._state = CircuitState.CLOSED
+        self._failure_count = 0
+        self._success_count = 0
+        self._last_state_change = time.time()
+        log.info("circuit_breaker_reset", name=self.name)
 
 
 class CampaignState(Enum):
@@ -561,19 +995,67 @@ class PredictiveDialer:
 
         # Lock for thread-safe operations (campaign/bot management)
         self.lock = asyncio.Lock()
-        
+
         # Per-campaign locks for fine-grained concurrency control
         self._campaign_locks: Dict[str, asyncio.Lock] = {}
-        
+
         # Lock for shared state (leads_in_progress, campaign_concurrency)
         # This is a lightweight lock for frequently-accessed shared state
         self._shared_state_lock = asyncio.Lock()
 
-        log.info("dialer_initialized", max_bots=self.max_bots, ratio=self.ratio)
-    
+        # Redis client for optional state persistence
+        self._redis_enabled = REDIS_ENABLED
+        self._redis_client = None
+        if self._redis_enabled:
+            try:
+                self._redis_client = get_redis_client()
+                log.info("Redis persistence enabled")
+            except Exception as e:
+                log.warning(
+                    f"Failed to initialize Redis client: {e} - continuing without Redis"
+                )
+                self._redis_enabled = False
+
+        # Circuit breakers for resilient external service calls
+        # Each circuit breaker tracks failures independently
+        self._cb_originate = CircuitBreaker(
+            name="telephony_originate",
+            failure_threshold=5,
+            recovery_timeout=30.0,
+            success_threshold=2,
+            backoff_base=1.0,
+            backoff_max=30.0,
+        )
+        self._cb_hangup = CircuitBreaker(
+            name="telephony_hangup",
+            failure_threshold=5,
+            recovery_timeout=30.0,
+            success_threshold=2,
+            backoff_base=1.0,
+            backoff_max=30.0,
+        )
+        self._cb_database = CircuitBreaker(
+            name="database_sync",
+            failure_threshold=5,
+            recovery_timeout=30.0,
+            success_threshold=2,
+            backoff_base=1.0,
+            backoff_max=30.0,
+        )
+
+        # Circuit breaker trip counter for metrics
+        self._circuit_breaker_trips = 0
+
+        log.info(
+            "dialer_initialized",
+            max_bots=self.max_bots,
+            ratio=self.ratio,
+            redis_enabled=self._redis_enabled,
+        )
+
     def _get_campaign_lock(self, campaign_id: str) -> asyncio.Lock:
         """Get or create a lock for a specific campaign.
-        
+
         This enables fine-grained locking per campaign instead of a single global lock.
         """
         if campaign_id not in self._campaign_locks:
@@ -595,6 +1077,9 @@ class PredictiveDialer:
 
             # Recover leads from DB that were in 'dialing' status (crash recovery)
             await self._recover_leads_from_db()
+
+            # Load state from Redis if enabled
+            await self._load_state_from_redis()
 
             # Start background tasks
             self.dialer_task = asyncio.create_task(self._dialer_loop())
@@ -635,8 +1120,56 @@ class PredictiveDialer:
             log.error(f"Error recovering leads from DB: {e}")
             return 0
 
+    async def _load_state_from_redis(self) -> None:
+        """Load persisted state from Redis on startup.
+
+        Loads:
+        - call_frequency: Per-phone call attempt history for TCPA compliance
+        - leads_in_progress: Set of leads currently being processed
+
+        This provides crash recovery and state persistence across restarts.
+        """
+        if not self._redis_enabled or not self._redis_client:
+            log.info("Redis disabled, skipping state load from Redis")
+            return
+
+        try:
+            # Load call frequency data from Redis
+            call_freq_data = self._redis_client.load_call_frequency_to_memory()
+            if call_freq_data:
+                # Merge with existing in-memory data (Redis takes precedence)
+                for phone, history in call_freq_data.items():
+                    self.call_frequency[phone] = history
+                log.info(
+                    f"Loaded call frequency data for {len(call_freq_data)} phone(s) from Redis"
+                )
+
+            # Load leads in progress from Redis
+            leads_from_redis = self._redis_client.load_leads_in_progress_to_memory()
+            if leads_from_redis:
+                # These leads may have been orphaned from a crash - add to in-progress set
+                # The _recover_leads_from_db method will have already reset their DB status
+                for lead_id in leads_from_redis:
+                    # Don't add to in-progress - they need to be re-dispatched
+                    # Just log for visibility
+                    pass
+                log.info(
+                    f"Found {len(leads_from_redis)} lead(s) in Redis that may need recovery"
+                )
+
+                # Clear orphaned leads from Redis since they're being reset
+                # Each campaign's leads will be cleared
+                for campaign_id in self.campaigns:
+                    self._redis_client.clear_leads_in_progress(campaign_id)
+                log.info("Cleared orphaned leads from Redis")
+
+        except Exception as e:
+            log.warning(
+                f"Error loading state from Redis: {e} - continuing with empty state"
+            )
+
     def _persist_lead_dialing(self, lead: Lead, bot_id: str) -> None:
-        """Persist lead as 'dialing' in the database.
+        """Persist lead as 'dialing' in the database and Redis.
 
         Called when a lead is dispatched to a bot. This enables crash recovery
         by tracking which leads are currently being processed.
@@ -662,8 +1195,15 @@ class PredictiveDialer:
             # Log but don't fail - persistence is best-effort
             log.warning(f"Failed to persist lead {lead.lead_id} as dialing: {e}")
 
+        # Also persist to Redis for fast recovery
+        if self._redis_enabled and self._redis_client:
+            try:
+                self._redis_client.add_lead_in_progress(lead.campaign_id, lead.lead_id)
+            except Exception as e:
+                log.warning(f"Failed to persist lead {lead.lead_id} to Redis: {e}")
+
     def _persist_lead_completed(self, lead: Lead, disposition: str) -> None:
-        """Persist lead call completion in the database.
+        """Persist lead call completion in the database and remove from Redis.
 
         Called when a call completes (success or failure). Updates the lead
         status based on the disposition.
@@ -687,11 +1227,22 @@ class PredictiveDialer:
                 f"Failed to persist lead {lead.lead_id} completion ({disposition}): {e}"
             )
 
+        # Also remove from Redis
+        if self._redis_enabled and self._redis_client:
+            try:
+                self._redis_client.remove_lead_in_progress(
+                    lead.campaign_id, lead.lead_id
+                )
+            except Exception as e:
+                log.warning(f"Failed to remove lead {lead.lead_id} from Redis: {e}")
+
     async def _db_sync_loop(self):
         """Background task to periodically sync in-memory state to database.
 
         This ensures the database accurately reflects which leads are being
         processed, enabling accurate crash recovery.
+
+        Uses circuit breaker for resilience against database failures.
         """
         log.info("DB sync loop started")
 
@@ -705,9 +1256,15 @@ class PredictiveDialer:
                 ]
 
                 if lead_ids_in_memory:
-                    db = get_db()
-                    result = db.sync_leads_in_progress(lead_ids_in_memory)
-                    if result["synced"] > 0 or result["reset"] > 0:
+                    # Use circuit breaker for resilient database sync
+                    result = await self._db_sync_with_circuit_breaker(
+                        lead_ids_in_memory
+                    )
+                    if result.get("circuit_open"):
+                        log.warning("DB sync skipped - circuit breaker is OPEN")
+                    elif result.get("error"):
+                        log.warning(f"DB sync failed: {result['error']}")
+                    elif result["synced"] > 0 or result["reset"] > 0:
                         log.debug(
                             f"DB sync: {result['synced']} synced, {result['reset']} reset"
                         )
@@ -1059,6 +1616,150 @@ class PredictiveDialer:
         """Get current dialing ratio"""
         return self.ratio
 
+    # ========== Circuit Breaker Methods ==========
+
+    def get_circuit_breaker_metrics(self) -> Dict[str, Any]:
+        """
+        Get circuit breaker metrics for monitoring.
+
+        Returns:
+            Dictionary with metrics for all circuit breakers
+        """
+        return {
+            "originate": self._cb_originate.get_metrics(),
+            "hangup": self._cb_hangup.get_metrics(),
+            "database": self._cb_database.get_metrics(),
+            "total_trips": (
+                self._cb_originate.trip_count
+                + self._cb_hangup.trip_count
+                + self._cb_database.trip_count
+            ),
+        }
+
+    async def _originate_with_circuit_breaker(
+        self,
+        endpoint: str,
+        caller_id: Optional[str],
+        variables: Dict[str, Any],
+        timeout_ms: int,
+        context: Optional[str] = None,
+        extension: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Originate a call with circuit breaker protection.
+
+        Returns graceful failure response if circuit is open.
+
+        Args:
+            endpoint: Phone number to dial
+            caller_id: Caller ID to use
+            variables: Call variables
+            timeout_ms: Timeout in milliseconds
+            context: Asterisk context (for non-SignalWire)
+            extension: Extension to dial (for non-SignalWire)
+
+        Returns:
+            Response dict with status or graceful failure
+        """
+        if not await self._cb_originate.can_execute():
+            log.warning(
+                "circuit_breaker_originate_blocked",
+                endpoint=endpoint,
+                state=self._cb_originate.state.value,
+            )
+            self._circuit_breaker_trips += 1
+            return {
+                "status": "circuit_open",
+                "error": "Originate circuit breaker is OPEN",
+            }
+
+        try:
+            if self.use_signalwire:
+                response = await self.telephony_manager.originate(
+                    endpoint=endpoint,
+                    caller_id=caller_id,
+                    variables=variables,
+                    timeout_ms=timeout_ms,
+                )
+            else:
+                response = await self.telephony_manager.originate(
+                    endpoint=endpoint,
+                    exten=extension,
+                    context=context,
+                    caller_id=caller_id or "Sonus AI",
+                    variables=variables,
+                    timeout_ms=timeout_ms,
+                )
+            await self._cb_originate.record_success()
+            return response
+        except Exception as e:
+            await self._cb_originate.record_failure()
+            log.error(f"Originate call failed with circuit breaker: {e}")
+            return {"status": "error", "error": str(e)}
+
+    async def _hangup_with_circuit_breaker(self, channel_id: str) -> bool:
+        """
+        Hangup a call with circuit breaker protection.
+
+        Returns graceful failure if circuit is open.
+
+        Args:
+            channel_id: Channel/call SID to hangup
+
+        Returns:
+            True if successful, False otherwise
+        """
+        if not await self._cb_hangup.can_execute():
+            log.warning(
+                "circuit_breaker_hangup_blocked",
+                channel_id=channel_id,
+                state=self._cb_hangup.state.value,
+            )
+            self._circuit_breaker_trips += 1
+            return False
+
+        try:
+            await self.telephony_manager.hangup(channel_id)
+            await self._cb_hangup.record_success()
+            return True
+        except Exception as e:
+            await self._cb_hangup.record_failure()
+            log.error(f"Hangup failed with circuit breaker: {e}")
+            return False
+
+    async def _db_sync_with_circuit_breaker(
+        self, lead_ids: List[int]
+    ) -> Dict[str, int]:
+        """
+        Sync leads to database with circuit breaker protection.
+
+        Returns graceful failure if circuit is open.
+
+        Args:
+            lead_ids: List of lead IDs to sync
+
+        Returns:
+            Result dict with synced/reset counts, or empty on failure
+        """
+        if not await self._cb_database.can_execute():
+            log.warning(
+                "circuit_breaker_db_sync_blocked",
+                lead_count=len(lead_ids),
+                state=self._cb_database.state.value,
+            )
+            self._circuit_breaker_trips += 1
+            return {"synced": 0, "reset": 0, "circuit_open": True}
+
+        try:
+            db = get_db()
+            result = db.sync_leads_in_progress(lead_ids)
+            await self._cb_database.record_success()
+            return result
+        except Exception as e:
+            await self._cb_database.record_failure()
+            log.error(f"DB sync failed with circuit breaker: {e}")
+            return {"synced": 0, "reset": 0, "error": str(e)}
+
     # ========== DNC/TCPA Compliance Helpers ==========
 
     def _normalize_phone(self, phone: str) -> str:
@@ -1229,8 +1930,19 @@ class PredictiveDialer:
         return True, "OK"
 
     def _record_call_attempt(self, phone: str, campaign_id: str):
-        """Record a call attempt for frequency tracking."""
+        """Record a call attempt for frequency tracking.
+
+        Persists to both in-memory dict and Redis for durability.
+        Redis entries have 24-hour TTL for automatic cleanup.
+        """
         self.call_frequency[phone].append((time.time(), campaign_id))
+
+        # Also persist to Redis for durability
+        if self._redis_enabled and self._redis_client:
+            try:
+                self._redis_client.add_call_attempt(phone, campaign_id)
+            except Exception as e:
+                log.warning(f"Failed to persist call attempt to Redis for {phone}: {e}")
 
     def _check_timezone_calling_hours(self, phone: str) -> Tuple[bool, str]:
         """
@@ -1328,14 +2040,20 @@ class PredictiveDialer:
         """Clean up bot state after a blocked call attempt."""
         if bot.current_lead:
             lead_id = bot.current_lead.lead_id
+            campaign_id = bot.current_lead.campaign_id
             self.leads_in_progress.discard(lead_id)
             self._leads_in_progress_timestamps.pop(lead_id, None)  # Clean up timestamp
             # Decrement campaign concurrency if we incremented it
-            campaign_id = bot.current_lead.campaign_id
             if campaign_id in self.campaign_concurrency:
                 self.campaign_concurrency[campaign_id] = max(
                     0, self.campaign_concurrency[campaign_id] - 1
                 )
+            # Also remove from Redis
+            if self._redis_enabled and self._redis_client:
+                try:
+                    self._redis_client.remove_lead_in_progress(campaign_id, lead_id)
+                except Exception as e:
+                    log.warning(f"Failed to remove lead {lead_id} from Redis: {e}")
             bot.current_lead = None
         bot.state = BotState.IDLE
 
@@ -1484,6 +2202,9 @@ class PredictiveDialer:
                 "leads_in_cooldown": len(self.delayed_leads),
                 "leads_in_progress": len(self.leads_in_progress),
                 "timestamp": self.stats.timestamp.isoformat(),
+                # Circuit breaker metrics
+                "circuit_breaker_trips": self._circuit_breaker_trips,
+                "circuit_breakers": self.get_circuit_breaker_metrics(),
             }
 
             # Update cache
@@ -1871,6 +2592,7 @@ class PredictiveDialer:
                 return
 
             # Originate call via Telephony Manager (SignalWire or Asterisk)
+            # Uses circuit breaker for resilience against telephony failures
             can_dial = self.telephony_manager is not None
             if not self.use_signalwire:
                 can_dial = can_dial and self.telephony_manager.connected
@@ -1904,14 +2626,27 @@ class PredictiveDialer:
                     "record": recording_enabled,
                 }
 
-                if self.use_signalwire:
-                    # SignalWire cloud originate
-                    response = await self.telephony_manager.originate(
-                        endpoint=lead.phone_number,
-                        caller_id=campaign.caller_id or None,
-                        variables=variables,
-                        timeout_ms=30000,
+                # Use circuit breaker for resilient originate
+                response = await self._originate_with_circuit_breaker(
+                    endpoint=lead.phone_number,
+                    caller_id=campaign.caller_id or None,
+                    variables=variables,
+                    timeout_ms=30000,
+                    context=campaign.context,
+                    extension=campaign.extension,
+                )
+
+                # Check for circuit breaker open
+                if response.get("status") == "circuit_open":
+                    log.warning(
+                        f"Originate blocked by circuit breaker for {lead.phone_number}"
                     )
+                    # Re-queue lead for retry when circuit recovers
+                    self._requeue_lead_with_backoff(lead, "circuit_breaker_open")
+                    self._cleanup_bot_after_block(bot)
+                    return
+
+                if self.use_signalwire:
                     call_success = response.get("status") in [
                         "queued",
                         "initiated",
@@ -1922,15 +2657,6 @@ class PredictiveDialer:
                             "call_sid"
                         )  # Store call_sid for hangup
                 else:
-                    # Asterisk AMI originate
-                    response = await self.telephony_manager.originate(
-                        endpoint=lead.phone_number,
-                        exten=campaign.extension,
-                        context=campaign.context,
-                        caller_id=campaign.caller_id or "Sonus AI",
-                        variables=variables,
-                        timeout_ms=30000,
-                    )
                     call_success = response.get("Response") == "Success"
 
                 if call_success:
@@ -2062,11 +2788,23 @@ class PredictiveDialer:
             # Clean up current lead with lock
             async with self._shared_state_lock:
                 if bot.current_lead:
-                    self.leads_in_progress.discard(bot.current_lead.lead_id)
+                    lead_id = bot.current_lead.lead_id
+                    campaign_id = bot.current_lead.campaign_id
+                    self.leads_in_progress.discard(lead_id)
                     # Also remove from timestamps tracking
-                    self._leads_in_progress_timestamps.pop(
-                        bot.current_lead.lead_id, None
-                    )
+                    self._leads_in_progress_timestamps.pop(lead_id, None)
+
+                    # Remove from Redis
+                    if self._redis_enabled and self._redis_client:
+                        try:
+                            self._redis_client.remove_lead_in_progress(
+                                campaign_id, lead_id
+                            )
+                        except Exception as e:
+                            log.warning(
+                                f"Failed to remove lead {lead_id} from Redis: {e}"
+                            )
+
                     # Re-queue lead using O(log n) heappush
                     lead = bot.current_lead
                     self._lead_counter += 1
@@ -2076,12 +2814,9 @@ class PredictiveDialer:
                     )
                     bot.current_lead = None
 
-            # Hangup any active channel
+            # Hangup any active channel using circuit breaker
             if bot.channel_id and self.telephony_manager:
-                try:
-                    await self.telephony_manager.hangup(bot.channel_id)
-                except Exception:
-                    pass
+                await self._hangup_with_circuit_breaker(bot.channel_id)
                 bot.channel_id = None
 
             # Wait before restart
@@ -2302,21 +3037,18 @@ class PredictiveDialer:
 
             await asyncio.sleep(self.SHUTDOWN_POLL_INTERVAL)
 
-        # Step 4: Force hangup any remaining active calls
+        # Step 4: Force hangup any remaining active calls (using circuit breaker)
         log.info("Step 4/6: Force hanging up remaining calls...")
         hangup_count = 0
         async with self._shared_state_lock:
             for bot in list(self.bots.values()):
                 if bot.state in [BotState.TALKING, BotState.RINGING, BotState.DIALING]:
                     if bot.channel_id and self.telephony_manager:
-                        try:
-                            log.info(
-                                f"Force hanging up call for bot {bot.bot_id} (channel: {bot.channel_id})"
-                            )
-                            await self.telephony_manager.hangup(bot.channel_id)
+                        log.info(
+                            f"Force hanging up call for bot {bot.bot_id} (channel: {bot.channel_id})"
+                        )
+                        if await self._hangup_with_circuit_breaker(bot.channel_id):
                             hangup_count += 1
-                        except Exception as e:
-                            log.error(f"Error hanging up channel {bot.channel_id}: {e}")
                     bot.state = BotState.IDLE
                     bot.channel_id = None
                     if bot.current_lead:
@@ -2331,7 +3063,12 @@ class PredictiveDialer:
 
         # Step 5: Cancel background tasks
         log.info("Step 5/6: Cancelling background tasks...")
-        tasks = [self.dialer_task, self.stats_task, self.monitor_task, getattr(self, 'db_sync_task', None)]
+        tasks = [
+            self.dialer_task,
+            self.stats_task,
+            self.monitor_task,
+            getattr(self, "db_sync_task", None),
+        ]
         tasks_to_cancel = [t for t in tasks if t and not t.done()]
 
         for task in tasks_to_cancel:
@@ -2354,6 +3091,14 @@ class PredictiveDialer:
         bot_count = len(self.bots)
         for bot_id in list(self.bots.keys()):
             await self.remove_bot(bot_id)
+
+        # Close Redis client if enabled
+        if self._redis_enabled and self._redis_client:
+            try:
+                self._redis_client.close()
+                log.info("Redis client closed")
+            except Exception as e:
+                log.warning(f"Error closing Redis client: {e}")
 
         log.info("=" * 50)
         log.info(f"Dialer shutdown complete - cleaned up {bot_count} bot(s)")

@@ -23,166 +23,303 @@ from core.telephony_base import (
 
 logger = logging.getLogger(__name__)
 
-# ========== Input Validation Constants ==========
+# ========== Input Validation Constants (WHITELIST APPROACH) ==========
 PHONE_MIN_DIGITS = 10
 PHONE_MAX_DIGITS = 15
-# Characters that could be used for command injection
-DANGEROUS_CHARS = set(";|&$`\\\"'<>{}[]!#*?~\n\r\t")
-# E.164 format regex
-E164_PATTERN = re.compile(r"^\+[1-9]\d{0,14}$")
-# US 10-digit pattern
-US_PHONE_PATTERN = re.compile(r"^\d{10}$")
+
+# Whitelist patterns - ONLY these formats are allowed (prevents command injection)
+# Phone number: optional + prefix followed by 10-15 digits only
+PHONE_WHITELIST_PATTERN = re.compile(r"^\+?[0-9]{10,15}$")
+# E.164 format: + followed by 10-15 digits
+E164_WHITELIST_PATTERN = re.compile(r"^\+[0-9]{10,15}$")
+# Alphanumeric caller ID (for internal names): letters, numbers, max 32 chars
+ALPHANUMERIC_CALLER_ID_PATTERN = re.compile(r"^[a-zA-Z0-9]{1,32}$")
+# Extension whitelist: alphanumeric with underscore/hyphen, 1-32 chars
+EXTENSION_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+# Context whitelist: alphanumeric with underscore/hyphen, 1-64 chars
+CONTEXT_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+# Trunk name whitelist: alphanumeric with underscore/hyphen, 1-32 chars
+TRUNK_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+# Channel name whitelist: PJSIP/SIP channel format
+CHANNEL_WHITELIST_PATTERN = re.compile(r"^[a-zA-Z0-9/_.-]{1,128}$")
 
 
 class InputValidationError(ValueError):
     """Raised when input validation fails."""
+
     pass
 
 
 def validate_phone_number(phone: str) -> Tuple[bool, str, str]:
     """
-    Validate and normalize a phone number for Asterisk CLI.
-    
+    Validate and normalize a phone number using WHITELIST approach.
+
+    Only allows digits 0-9 and optional + prefix, length 10-15 digits.
+    This prevents command injection by rejecting any non-whitelisted characters.
+
     Args:
         phone: Raw phone number string
-        
+
     Returns:
         Tuple of (is_valid, normalized_number, error_message)
     """
     if not phone:
         return False, "", "Phone number cannot be empty"
-    
+
     if not isinstance(phone, str):
         return False, "", f"Phone number must be a string, got {type(phone).__name__}"
-    
-    # Check for dangerous characters (command injection prevention)
-    dangerous_found = DANGEROUS_CHARS.intersection(set(phone))
-    if dangerous_found:
-        return False, "", f"Phone number contains invalid characters: {dangerous_found}"
-    
-    # Remove all non-digit characters for normalization
-    normalized = re.sub(r"\D", "", phone)
-    
-    # Handle US numbers with country code
-    if len(normalized) == 11 and normalized.startswith("1"):
-        normalized = normalized[1:]
-    
-    # Validate length
+
+    # Strip whitespace only
+    phone = phone.strip()
+
+    # WHITELIST CHECK FIRST: Reject if contains ANY non-whitelisted characters
+    # Only allow: digits, +, and common separators (-, space, parens, dots) for flexibility
+    # Then we extract just digits for the normalized form
+    allowed_chars_pattern = re.compile(r"^[\+0-9()\-\.\s]+$")
+    if not allowed_chars_pattern.match(phone):
+        return (
+            False,
+            "",
+            "Phone number rejected: contains invalid characters. Only digits, +, -, (), ., and spaces allowed.",
+        )
+
+    # Extract only digits for normalization
+    digits_only = re.sub(r"[^0-9]", "", phone)
+
+    # Handle US numbers with country code (11 digits starting with 1)
+    if len(digits_only) == 11 and digits_only.startswith("1"):
+        digits_only = digits_only[1:]
+
+    # Build normalized form
+    normalized = digits_only
+
+    # WHITELIST CHECK: Must match strict digit pattern
+    if not PHONE_WHITELIST_PATTERN.match(normalized):
+        return (
+            False,
+            "",
+            f"Phone number rejected: must be 10-15 digits only (got {len(digits_only)} digits)",
+        )
+
+    # Validate length explicitly
     if len(normalized) < PHONE_MIN_DIGITS:
-        return False, "", f"Phone number too short: {len(normalized)} digits (minimum {PHONE_MIN_DIGITS})"
-    
+        return (
+            False,
+            "",
+            f"Phone number too short: {len(normalized)} digits (minimum {PHONE_MIN_DIGITS})",
+        )
+
     if len(normalized) > PHONE_MAX_DIGITS:
-        return False, "", f"Phone number too long: {len(normalized)} digits (maximum {PHONE_MAX_DIGITS})"
-    
+        return (
+            False,
+            "",
+            f"Phone number too long: {len(normalized)} digits (maximum {PHONE_MAX_DIGITS})",
+        )
+
     return True, normalized, "OK"
 
 
 def validate_caller_id(caller_id: str) -> Tuple[bool, str]:
     """
-    Validate caller ID format for Asterisk.
-    
+    Validate caller ID format using WHITELIST approach.
+
+    Allowed formats:
+    - E.164: + followed by 10-15 digits
+    - Alphanumeric: letters and numbers only, max 32 chars (for internal names)
+    - Empty string (uses default)
+
+    This prevents command injection by rejecting any non-whitelisted characters.
+
     Args:
         caller_id: Caller ID string
-        
+
     Returns:
         Tuple of (is_valid, error_message)
     """
     if not caller_id:
         return True, "OK"
-    
+
     if not isinstance(caller_id, str):
         return False, f"Caller ID must be a string, got {type(caller_id).__name__}"
-    
-    # Check for dangerous characters
-    dangerous_found = DANGEROUS_CHARS.intersection(set(caller_id))
-    if dangerous_found:
-        return False, f"Caller ID contains invalid characters: {dangerous_found}"
-    
-    # E.164 format
-    if E164_PATTERN.match(caller_id):
+
+    # Strip whitespace
+    caller_id = caller_id.strip()
+
+    # WHITELIST CHECK 1: E.164 format (+ followed by 10-15 digits)
+    if E164_WHITELIST_PATTERN.match(caller_id):
         return True, "OK"
-    
-    # US 10-digit
-    if US_PHONE_PATTERN.match(caller_id):
+
+    # WHITELIST CHECK 2: Alphanumeric internal name (letters/numbers only, max 32 chars)
+    if ALPHANUMERIC_CALLER_ID_PATTERN.match(caller_id):
         return True, "OK"
-    
-    # US 11-digit with country code
-    if re.match(r"^1\d{10}$", caller_id):
-        return True, "OK"
-    
-    # Allow simple alphanumeric for internal names
-    if re.match(r"^[a-zA-Z0-9_-]+$", caller_id) and len(caller_id) <= 32:
-        return True, "OK"
-    
-    return False, f"Invalid caller_id format: '{caller_id}'"
+
+    return (
+        False,
+        f"Invalid caller_id format: '{caller_id}'. Must be E.164 format (+XXXXXXXXXXX with 10-15 digits) or alphanumeric (max 32 chars)",
+    )
 
 
-def sanitize_for_cli(value: str) -> str:
+def sanitize_for_asterisk(value: str, value_type: str = "phone") -> str:
     """
-    Sanitize a string value before passing to Asterisk CLI.
-    
+    Validate a string value for Asterisk CLI using WHITELIST approach.
+
+    REJECTS (does not sanitize) any value that doesn't match the whitelist.
+    This prevents command injection by only allowing known-safe patterns.
+
     Args:
         value: Raw string value
-        
+        value_type: Type of value - "phone", "extension", "context", or "trunk"
+
     Returns:
-        Sanitized string safe for CLI
-        
+        The original value if it passes whitelist validation
+
     Raises:
-        InputValidationError: If value contains dangerous patterns
+        InputValidationError: If value doesn't match the whitelist pattern
     """
     if not value:
         return ""
-    
+
     if not isinstance(value, str):
-        raise InputValidationError(f"Value must be a string, got {type(value).__name__}")
-    
-    # Check for command injection patterns
-    injection_patterns = ["$(", "`", "&&", "||", ";", "|", ">", "<", "\n", "\r", "\\", "'", '"']
-    for pattern in injection_patterns:
-        if pattern in value:
-            raise InputValidationError(f"Value contains dangerous pattern: '{pattern}'")
-    
-    # Only allow safe characters
-    sanitized = "".join(c for c in value if c.isalnum() or c in "-_.")
-    
-    # Limit length
-    if len(sanitized) > 64:
-        sanitized = sanitized[:64]
-    
-    return sanitized
+        raise InputValidationError(
+            f"Value must be a string, got {type(value).__name__}"
+        )
+
+    # Strip whitespace
+    value = value.strip()
+
+    # WHITELIST VALIDATION based on type - REJECT if no match
+    if value_type == "phone":
+        # Phone numbers: optional + followed by 10-15 digits only
+        if not PHONE_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Phone number rejected: must match pattern +?[0-9]{{10,15}}, got '{value}'"
+            )
+    elif value_type == "extension":
+        # Extensions: alphanumeric with underscore/hyphen, 1-32 chars
+        if not EXTENSION_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Extension rejected: must match pattern [a-zA-Z0-9_-]{{1,32}}, got '{value}'"
+            )
+    elif value_type == "context":
+        # Contexts: alphanumeric with underscore/hyphen, 1-64 chars
+        if not CONTEXT_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Context rejected: must match pattern [a-zA-Z0-9_-]{{1,64}}, got '{value}'"
+            )
+    elif value_type == "trunk":
+        # Trunk names: alphanumeric with underscore/hyphen, 1-32 chars
+        if not TRUNK_WHITELIST_PATTERN.match(value):
+            raise InputValidationError(
+                f"Trunk name rejected: must match pattern [a-zA-Z0-9_-]{{1,32}}, got '{value}'"
+            )
+    else:
+        raise InputValidationError(f"Unknown value_type: {value_type}")
+
+    # Value passed whitelist - return as-is (no sanitization needed)
+    return value
 
 
 def validate_extension(extension: str) -> Tuple[bool, str]:
-    """Validate Asterisk extension format."""
+    """
+    Validate Asterisk extension format using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 32 characters.
+    """
     if not extension:
         return False, "Extension cannot be empty"
-    
+
     if not isinstance(extension, str):
         return False, f"Extension must be a string, got {type(extension).__name__}"
-    
-    if not re.match(r"^[a-zA-Z0-9_-]+$", extension):
-        return False, f"Invalid extension format: '{extension}'"
-    
-    if len(extension) > 32:
-        return False, f"Extension too long: {len(extension)} chars (maximum 32)"
-    
+
+    # Strip whitespace
+    extension = extension.strip()
+
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-32 chars
+    if not EXTENSION_WHITELIST_PATTERN.match(extension):
+        return (
+            False,
+            f"Extension rejected: must be alphanumeric with _/- only, 1-32 chars. Got: '{extension}'",
+        )
+
     return True, "OK"
 
 
 def validate_context(context: str) -> Tuple[bool, str]:
-    """Validate Asterisk context format."""
+    """
+    Validate Asterisk context format using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 64 characters.
+    """
     if not context:
         return False, "Context cannot be empty"
-    
+
     if not isinstance(context, str):
         return False, f"Context must be a string, got {type(context).__name__}"
-    
-    if not re.match(r"^[a-zA-Z0-9_-]+$", context):
-        return False, f"Invalid context format: '{context}'"
-    
-    if len(context) > 64:
-        return False, f"Context too long: {len(context)} chars (maximum 64)"
-    
+
+    # Strip whitespace
+    context = context.strip()
+
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-64 chars
+    if not CONTEXT_WHITELIST_PATTERN.match(context):
+        return (
+            False,
+            f"Context rejected: must be alphanumeric with _/- only, 1-64 chars. Got: '{context}'",
+        )
+
+    return True, "OK"
+
+
+def validate_trunk_name(trunk: str) -> Tuple[bool, str]:
+    """
+    Validate Asterisk trunk name using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, and hyphen.
+    Maximum 32 characters.
+    """
+    if not trunk:
+        return False, "Trunk name cannot be empty"
+
+    if not isinstance(trunk, str):
+        return False, f"Trunk name must be a string, got {type(trunk).__name__}"
+
+    # Strip whitespace
+    trunk = trunk.strip()
+
+    # WHITELIST CHECK: alphanumeric with underscore/hyphen, 1-32 chars
+    if not TRUNK_WHITELIST_PATTERN.match(trunk):
+        return (
+            False,
+            f"Trunk name rejected: must be alphanumeric with _/- only, 1-32 chars. Got: '{trunk}'",
+        )
+
+    return True, "OK"
+
+
+def validate_channel_name(channel: str) -> Tuple[bool, str]:
+    """
+    Validate Asterisk channel name using WHITELIST approach.
+
+    Only allows alphanumeric characters, underscore, hyphen, slash, and dot.
+    Maximum 128 characters.
+    """
+    if not channel:
+        return False, "Channel name cannot be empty"
+
+    if not isinstance(channel, str):
+        return False, f"Channel name must be a string, got {type(channel).__name__}"
+
+    # Strip whitespace
+    channel = channel.strip()
+
+    # WHITELIST CHECK: channel format (PJSIP/xxx, SIP/xxx, etc.)
+    if not CHANNEL_WHITELIST_PATTERN.match(channel):
+        return (
+            False,
+            f"Channel name rejected: must be alphanumeric with /_.- only, 1-128 chars. Got: '{channel}'",
+        )
+
     return True, "OK"
 
 
@@ -448,13 +585,15 @@ class AsteriskAMI(TelephonyProvider):
             return {"Response": "Error", "Message": f"Invalid context: {reason}"}
 
         trunk = os.getenv("ASTERISK_SIP_TRUNK", "voipstudio")
-        
-        # Sanitize trunk name (from env var, but still validate)
-        try:
-            trunk = sanitize_for_cli(trunk)
-        except InputValidationError as e:
-            logger.error(f"Invalid trunk name: {e}")
-            return {"Response": "Error", "Message": f"Invalid trunk configuration: {e}"}
+
+        # Validate trunk name using whitelist (from env var, but still validate)
+        valid, reason = validate_trunk_name(trunk)
+        if not valid:
+            logger.error(f"Invalid trunk name: {reason}")
+            return {
+                "Response": "Error",
+                "Message": f"Invalid trunk configuration: {reason}",
+            }
 
         logger.info(
             f"Originating call to {clean_dest} via {trunk} extension {extension}"
@@ -510,28 +649,24 @@ class AsteriskAMI(TelephonyProvider):
         Returns:
             AMI response
         """
-        # Validate channel name (basic sanitization)
-        if not channel or not isinstance(channel, str):
-            return {"Response": "Error", "Message": "Invalid channel name"}
-        
-        # Check for command injection in channel name
-        dangerous_found = DANGEROUS_CHARS.intersection(set(channel))
-        if dangerous_found:
-            logger.error(f"Channel name contains dangerous characters: {dangerous_found}")
-            return {"Response": "Error", "Message": "Invalid channel name"}
-        
+        # Validate channel name using whitelist
+        valid, reason = validate_channel_name(channel)
+        if not valid:
+            logger.error(f"Invalid channel name: {reason}")
+            return {"Response": "Error", "Message": f"Invalid channel name: {reason}"}
+
         # Validate extension
         valid, reason = validate_extension(extension)
         if not valid:
             logger.error(f"Invalid extension: {reason}")
             return {"Response": "Error", "Message": f"Invalid extension: {reason}"}
-        
+
         # Validate context
         valid, reason = validate_context(context)
         if not valid:
             logger.error(f"Invalid context: {reason}")
             return {"Response": "Error", "Message": f"Invalid context: {reason}"}
-        
+
         # Validate priority
         if not isinstance(priority, int) or priority < 1 or priority > 1000:
             return {"Response": "Error", "Message": "Invalid priority (must be 1-1000)"}
@@ -558,19 +693,18 @@ class AsteriskAMI(TelephonyProvider):
         Returns:
             AMI response
         """
-        # Validate channel name
-        if not channel or not isinstance(channel, str):
-            return {"Response": "Error", "Message": "Invalid channel name"}
-        
-        # Check for command injection in channel name
-        dangerous_found = DANGEROUS_CHARS.intersection(set(channel))
-        if dangerous_found:
-            logger.error(f"Channel name contains dangerous characters: {dangerous_found}")
-            return {"Response": "Error", "Message": "Invalid channel name"}
-        
+        # Validate channel name using whitelist
+        valid, reason = validate_channel_name(channel)
+        if not valid:
+            logger.error(f"Invalid channel name: {reason}")
+            return {"Response": "Error", "Message": f"Invalid channel name: {reason}"}
+
         # Validate cause code
         if not isinstance(cause, int) or cause < 0 or cause > 127:
-            return {"Response": "Error", "Message": "Invalid cause code (must be 0-127)"}
+            return {
+                "Response": "Error",
+                "Message": "Invalid cause code (must be 0-127)",
+            }
 
         action = {
             "Action": "Hangup",
