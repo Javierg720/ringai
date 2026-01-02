@@ -1,0 +1,202 @@
+{
+  "categories": {
+    "support_frustrations": {
+      "name": "Support & Contact Frustrations",
+      "intent": "highest",
+      "keywords": [
+        "clover customer service number",
+        "clover support phone number",
+        "clover pos customer service complaints",
+        "how to talk to a person at clover",
+        "clover support wait time",
+        "clover tech support phone number",
+        "clover support reviews",
+        "clover customer service sucks",
+        "clover agent hung up",
+        "clover support unresponsive",
+        "clover merchant support direct line",
+        "clover 24/7 support complaints",
+        "clover bad customer service",
+        "clover support long hold times",
+        "clover never answers phone",
+        "clover customer service complaints",
+        "clover support contact number",
+        "clover helpline number",
+        "clover tech support complaints",
+        "clover merchant services phone",
+        "clover pos support issues",
+        "clover customer care problems",
+        "clover support email not responding",
+        "clover live chat not working",
+        "clover escalate complaint",
+        "clover support callback never received",
+        "clover corporate phone number",
+        "clover headquarters contact",
+        "clover supervisor phone number",
+        "clover manager contact"
+      ]
+    },
+    "hardware_failures": {
+      "name": "Hardware & Device Failures",
+      "intent": "emergency",
+      "devices": ["Clover Mini", "Clover Flex", "Clover Station", "Clover Go"],
+      "issues": [
+        "frozen",
+        "not powering on",
+        "screen unresponsive",
+        "connectivity issues",
+        "battery draining fast",
+        "printer disconnect",
+        "not booting",
+        "charging failed",
+        "app crash",
+        "bluetooth problems",
+        "wifi not connecting",
+        "card reader not working",
+        "touchscreen not responding",
+        "keeps restarting",
+        "black screen",
+        "white screen of death",
+        "slow performance",
+        "overheating",
+        "speaker not working",
+        "camera not scanning"
+      ],
+      "actions": ["fix", "troubleshoot", "help", "resolve", "repair"]
+    },
+    "error_codes": {
+      "name": "Error Codes & Technical Issues",
+      "intent": "high",
+      "errors": [
+        {"code": "400", "description": "bad request"},
+        {"code": "401", "description": "unauthorized"},
+        {"code": "402", "description": "card declined"},
+        {"code": "403", "description": "forbidden"},
+        {"code": "404", "description": "not found"},
+        {"code": "429", "description": "too many requests"},
+        {"code": "500", "description": "server error"},
+        {"code": "502", "description": "bad gateway"},
+        {"code": "503", "description": "service unavailable"},
+        {"code": "504", "description": "timeout"},
+        {"code": "C030UQ50550081", "description": "device unreachable"},
+        {"code": "REJECT 203", "description": "transaction rejected"},
+        {"code": "E001", "description": "network error"},
+        {"code": "E002", "description": "connection timeout"},
+        {"code": "E003", "description": "authentication failed"}
+      ],
+      "keywords": [
+        "clover payment processing errors",
+        "clover api errors",
+        "clover declined over limit",
+        "clover cloud connection error",
+        "clover sync failed",
+        "clover inventory error",
+        "clover order failed",
+        "clover receipt not printing",
+        "clover transaction failed",
+        "clover batch close error"
+      ]
+    },
+    "billing_cancellation": {
+      "name": "Billing, Fees & Cancellation",
+      "intent": "switch-ready",
+      "keywords": [
+        "clover hidden fees",
+        "clover early termination fee",
+        "how to cancel clover contract",
+        "clover cancellation issues",
+        "clover pci compliance fee",
+        "clover charges increased",
+        "clover billing problems",
+        "clover refund complaints",
+        "clover fund holds",
+        "migrating off clover pos",
+        "clover unexpected charges",
+        "clover monthly fee increase",
+        "clover processing fee too high",
+        "clover equipment lease problems",
+        "clover contract termination",
+        "clover switching providers",
+        "clover alternatives better pricing",
+        "clover chargeback fees",
+        "clover statement fees",
+        "clover regulatory fee",
+        "clover service fee explained",
+        "clover batch fee",
+        "cancel clover subscription",
+        "clover return equipment",
+        "clover buyout contract",
+        "clover pricing complaints",
+        "clover overcharged",
+        "clover dispute charges",
+        "clover fee negotiation",
+        "clover competitor comparison"
+      ]
+    },
+    "outages": {
+      "name": "Outages & Downtime",
+      "intent": "emergency",
+      "keywords": [
+        "clover down today",
+        "clover outage",
+        "clover not working today",
+        "clover system down",
+        "clover server outage",
+        "is clover down right now",
+        "clover payment processing down",
+        "clover nationwide outage",
+        "clover service disruption",
+        "clover status check"
+      ]
+    }
+  },
+  "geo_modifiers": {
+    "major_cities": [
+      "New York", "Los Angeles", "Chicago", "Houston", "Phoenix",
+      "Philadelphia", "San Antonio", "San Diego", "Dallas", "San Jose",
+      "Austin", "Jacksonville", "Fort Worth", "Columbus", "Charlotte",
+      "San Francisco", "Indianapolis", "Seattle", "Denver", "Boston",
+      "El Paso", "Nashville", "Detroit", "Oklahoma City", "Portland",
+      "Las Vegas", "Memphis", "Louisville", "Baltimore", "Milwaukee",
+      "Albuquerque", "Tucson", "Fresno", "Mesa", "Sacramento",
+      "Atlanta", "Kansas City", "Colorado Springs", "Miami", "Raleigh",
+      "Omaha", "Long Beach", "Virginia Beach", "Oakland", "Minneapolis",
+      "Tulsa", "Tampa", "Arlington", "New Orleans", "Wichita"
+    ],
+    "states": [
+      "Alabama", "Alaska", "Arizona", "Arkansas", "California",
+      "Colorado", "Connecticut", "Delaware", "Florida", "Georgia",
+      "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa",
+      "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland",
+      "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri",
+      "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey",
+      "New Mexico", "New York", "North Carolina", "North Dakota", "Ohio",
+      "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina",
+      "South Dakota", "Tennessee", "Texas", "Utah", "Vermont",
+      "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming"
+    ]
+  },
+  "content_templates": {
+    "empathy_openers": [
+      "We understand how frustrating it is when {problem}.",
+      "You're not alone—thousands of business owners face {problem} every day.",
+      "Dealing with {problem} can seriously impact your business operations.",
+      "When {problem}, it can feel like you're completely stuck.",
+      "Nothing is more stressful than {problem} during a busy shift."
+    ],
+    "cta_phrases": [
+      "Tired of Clover headaches? Get funding without the hassle.",
+      "Ready for a POS partner that actually answers the phone?",
+      "Don't let Clover problems hold your business back.",
+      "Get the support you deserve—talk to CapClover today.",
+      "Business funding up to $500K with support that's actually helpful."
+    ]
+  },
+  "company_info": {
+    "name": "CapClover",
+    "phone": "(971) 408-0163",
+    "tagline": "Business Funding Made Simple",
+    "max_funding": "$500,000",
+    "disclaimer": "CapClover is an independent business funding provider. We are not affiliated with, endorsed by, or connected to Clover Network, LLC, Fiserv, or any of their subsidiaries. Clover is a registered trademark of Clover Network, LLC."
+  }
+}

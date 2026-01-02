@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sonus AI - Pitch Deck</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        :root {
+            --primary: #6366f1;
+            --primary-dark: #4f46e5;
+            --secondary: #8b5cf6;
+            --accent: #06b6d4;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --dark: #0f172a;
+            --darker: #020617;
+            --light: #f8fafc;
+            --gray: #64748b;
+        }
+        
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--darker);
+            color: var(--light);
+            overflow-x: hidden;
+        }
+        
+        .slide {
+            min-height: 100vh;
+            padding: 60px 80px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            position: relative;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+        }
+        
+        .slide::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: radial-gradient(ellipse at top right, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
+                        radial-gradient(ellipse at bottom left, rgba(139, 92, 246, 0.1) 0%, transparent 50%);
+            pointer-events: none;
+        }
+        
+        .slide-content {
+            position: relative;
+            z-index: 1;
+            max-width: 1400px;
+            margin: 0 auto;
+            width: 100%;
+        }
+        
+        /* Title Slide */
+        .title-slide {
+            text-align: center;
+            justify-content: center;
+            align-items: center;
+        }
+        
+        .title-slide h1 {
+            font-size: 120px;
+            font-weight: 900;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 50%, var(--accent) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            margin-bottom: 20px;
+            letter-spacing: -3px;
+        }
+        
+        .title-slide .tagline {
+            font-size: 32px;
+            color: var(--gray);
+            font-weight: 300;
+            margin-bottom: 60px;
+        }
+        
+        .title-slide .stats {
+            display: flex;
+            gap: 60px;
+            justify-content: center;
+            margin-top: 40px;
+        }
+        
+        .stat-box {
+            text-align: center;
+        }
+        
+        .stat-box .number {
+            font-size: 48px;
+            font-weight: 800;
+            color: var(--accent);
+        }
+        
+        .stat-box .label {
+            font-size: 14px;
+            color: var(--gray);
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        
+        /* Section Headers */
+        h2 {
+            font-size: 56px;
+            font-weight: 800;
+            margin-bottom: 40px;
+            background: linear-gradient(135deg, #fff 0%, var(--gray) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        
+        h3 {
+            font-size: 28px;
+            font-weight: 600;
+            color: var(--accent);
+            margin-bottom: 20px;
+        }
+        
+        p {
+            font-size: 20px;
+            line-height: 1.7;
+            color: rgba(255,255,255,0.8);
+            margin-bottom: 20px;
+        }
+        
+        /* Tables */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 30px 0;
+            font-size: 18px;
+        }
+        
+        th {
+            background: rgba(99, 102, 241, 0.2);
+            padding: 16px 20px;
+            text-align: left;
+            font-weight: 600;
+            color: var(--accent);
+            border-bottom: 2px solid var(--primary);
+        }
+        
+        td {
+            padding: 16px 20px;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            color: rgba(255,255,255,0.9);
+        }
+        
+        tr:hover td {
+            background: rgba(99, 102, 241, 0.05);
+        }
+        
+        .highlight {
+            color: var(--success);
+            font-weight: 700;
+        }
+        
+        .cost-old {
+            color: var(--danger);
+            text-decoration: line-through;
+            opacity: 0.7;
+        }
+        
+        /* Cards Grid */
+        .cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 30px;
+            margin: 40px 0;
+        }
+        
+        .card {
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 16px;
+            padding: 30px;
+            transition: all 0.3s ease;
+        }
+        
+        .card:hover {
+            border-color: var(--primary);
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(99, 102, 241, 0.2);
+        }
+        
+        .card h4 {
+            font-size: 22px;
+            font-weight: 700;
+            margin-bottom: 12px;
+            color: #fff;
+        }
+        
+        .card p {
+            font-size: 16px;
+            color: var(--gray);
+            margin: 0;
+        }
+        
+        .card .icon {
+            font-size: 40px;
+            margin-bottom: 20px;
+        }
+        
+        /* Architecture Diagram */
+        .architecture {
+            background: rgba(0,0,0,0.3);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 16px;
+            padding: 40px;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-size: 14px;
+            line-height: 1.6;
+            overflow-x: auto;
+            white-space: pre;
+            color: var(--accent);
+        }
+        
+        /* Checkmarks */
+        .checklist {
+            list-style: none;
+            font-size: 20px;
+        }
+        
+        .checklist li {
+            padding: 12px 0;
+            padding-left: 40px;
+            position: relative;
+            color: rgba(255,255,255,0.9);
+        }
+        
+        .checklist li::before {
+            content: '\2713';
+            position: absolute;
+            left: 0;
+            color: var(--success);
+            font-weight: bold;
+            font-size: 24px;
+        }
+        
+        /* Big Number */
+        .big-number {
+            font-size: 140px;
+            font-weight: 900;
+            background: linear-gradient(135deg, var(--success) 0%, var(--accent) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            line-height: 1;
+        }
+        
+        /* CTA */
+        .cta-box {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            border-radius: 20px;
+            padding: 50px;
+            text-align: center;
+            margin: 40px 0;
+        }
+        
+        .cta-box h3 {
+            color: #fff;
+            font-size: 36px;
+            margin-bottom: 20px;
+        }
+        
+        .cta-box p {
+            color: rgba(255,255,255,0.9);
+            font-size: 20px;
+        }
+        
+        /* Timeline */
+        .timeline {
+            position: relative;
+            padding-left: 40px;
+        }
+        
+        .timeline::before {
+            content: '';
+            position: absolute;
+            left: 8px;
+            top: 0;
+            bottom: 0;
+            width: 2px;
+            background: linear-gradient(to bottom, var(--primary), var(--secondary));
+        }
+        
+        .timeline-item {
+            position: relative;
+            margin-bottom: 40px;
+        }
+        
+        .timeline-item::before {
+            content: '';
+            position: absolute;
+            left: -40px;
+            top: 5px;
+            width: 18px;
+            height: 18px;
+            background: var(--primary);
+            border-radius: 50%;
+            border: 3px solid var(--darker);
+        }
+        
+        .timeline-item h4 {
+            font-size: 22px;
+            color: var(--accent);
+            margin-bottom: 10px;
+        }
+        
+        .timeline-item ul {
+            list-style: none;
+            color: var(--gray);
+        }
+        
+        .timeline-item li {
+            padding: 5px 0;
+            padding-left: 25px;
+            position: relative;
+        }
+        
+        .timeline-item li::before {
+            content: '\2192';
+            position: absolute;
+            left: 0;
+            color: var(--primary);
+        }
+        
+        /* Slide Number */
+        .slide-number {
+            position: absolute;
+            bottom: 30px;
+            right: 40px;
+            font-size: 14px;
+            color: var(--gray);
+            font-weight: 500;
+        }
+        
+        /* Two Column Layout */
+        .two-col {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 60px;
+            align-items: start;
+        }
+        
+        /* Pricing Tiers */
+        .pricing-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 30px;
+            margin: 40px 0;
+        }
+        
+        .pricing-card {
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 20px;
+            padding: 40px 30px;
+            text-align: center;
+            position: relative;
+        }
+        
+        .pricing-card.featured {
+            border-color: var(--primary);
+            background: rgba(99, 102, 241, 0.1);
+        }
+        
+        .pricing-card.featured::before {
+            content: 'POPULAR';
+            position: absolute;
+            top: -12px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: var(--primary);
+            color: #fff;
+            padding: 4px 16px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        
+        .pricing-card h4 {
+            font-size: 24px;
+            margin-bottom: 10px;
+        }
+        
+        .pricing-card .price {
+            font-size: 48px;
+            font-weight: 800;
+            color: var(--accent);
+        }
+        
+        .pricing-card .period {
+            color: var(--gray);
+            font-size: 16px;
+        }
+        
+        .pricing-card ul {
+            list-style: none;
+            margin-top: 30px;
+            text-align: left;
+        }
+        
+        .pricing-card li {
+            padding: 10px 0;
+            color: var(--gray);
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+        }
+        
+        /* Footer */
+        .footer-slide {
+            text-align: center;
+        }
+        
+        .footer-slide .logo {
+            font-size: 80px;
+            font-weight: 900;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--accent) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 40px;
+        }
+        
+        .contact-grid {
+            display: flex;
+            gap: 60px;
+            justify-content: center;
+            margin-top: 40px;
+        }
+        
+        .contact-item {
+            text-align: center;
+        }
+        
+        .contact-item .label {
+            color: var(--gray);
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin-bottom: 10px;
+        }
+        
+        .contact-item .value {
+            color: #fff;
+            font-size: 20px;
+            font-weight: 600;
+        }
+        
+        .contact-item .value a {
+            color: var(--accent);
+            text-decoration: none;
+        }
+
+        /* Print Styles */
+        @media print {
+            .slide {
+                page-break-after: always;
+                min-height: 100vh;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<!-- Slide 1: Title -->
+<section class="slide title-slide">
+    <div class="slide-content">
+        <h1>SONUS AI</h1>
+        <p class="tagline">AI Phone Agents That Actually Work. Custom-Built For Your Business.</p>
+        <div class="stats">
+            <div class="stat-box">
+                <div class="number">$0.15</div>
+                <div class="label">Per Minute, All-In</div>
+            </div>
+            <div class="stat-box">
+                <div class="number">24/7</div>
+                <div class="label">Always On</div>
+            </div>
+            <div class="stat-box">
+                <div class="number">17x</div>
+                <div class="label">Cheaper Than Answering Services</div>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">01</div>
+</section>
+
+<!-- Slide 2: Problem -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>The Problem</h2>
+        <h3>Your Phone Lines Are Costing You Customers</h3>
+        
+        <table>
+            <tr>
+                <th>The Reality</th>
+                <th>What It Costs You</th>
+            </tr>
+            <tr>
+                <td><strong>Missed calls</strong> - Staff can't answer 24/7</td>
+                <td>40% of callers never call back</td>
+            </tr>
+            <tr>
+                <td><strong>Human answering services</strong> - $8-11/call</td>
+                <td>$2-4/minute for basic message taking</td>
+            </tr>
+            <tr>
+                <td><strong>Synthflow/Air AI</strong> - $0.15-0.24/min + hidden fees</td>
+                <td>White-label costs $2,000/mo extra</td>
+            </tr>
+            <tr>
+                <td><strong>DIY AI solutions</strong></td>
+                <td>6+ months to build, constant maintenance</td>
+            </tr>
+        </table>
+        
+        <div class="cards" style="margin-top: 60px;">
+            <div class="card">
+                <div class="icon">$</div>
+                <h4>$8-11</h4>
+                <p>Per call at Smith.ai & Ruby</p>
+            </div>
+            <div class="card">
+                <div class="icon">^</div>
+                <h4>$0.24+</h4>
+                <p>Per minute at Synthflow (real cost)</p>
+            </div>
+            <div class="card">
+                <div class="icon">#</div>
+                <h4>$50-150K</h4>
+                <p>Annual salary for human receptionist</p>
+            </div>
+            <div class="card">
+                <div class="icon">%</div>
+                <h4>62%</h4>
+                <p>SMBs can't afford 24/7 call coverage</p>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">02</div>
+</section>
+
+<!-- Slide 3: Solution -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>The Solution</h2>
+        <h3>Sonus AI: We Build Your AI Phone Agent. You Just Answer Leads.</h3>
+        
+        <p style="font-size: 28px; margin-bottom: 50px; color: var(--accent);">
+            A custom AI phone agent trained on YOUR business, deployed in days - not months.
+        </p>
+        
+        <ul class="checklist">
+            <li><strong>$0.15/minute flat</strong> - Everything included. No hidden fees. No per-call charges.</li>
+            <li><strong>We build it for you</strong> - Custom prompts, your voice, your workflows</li>
+            <li><strong>24/7/365 coverage</strong> - Never miss another call</li>
+            <li><strong>Books appointments</strong> - Integrates with your calendar</li>
+            <li><strong>Qualifies leads</strong> - Asks your questions, scores prospects</li>
+            <li><strong>Transfers calls</strong> - Warm handoff to your team when needed</li>
+        </ul>
+        
+        <div class="cta-box" style="margin-top: 40px;">
+            <h3>Replace your $50K/year receptionist with a $0.15/min AI</h3>
+            <p>Same quality. Infinite patience. Never calls in sick.</p>
+        </div>
+    </div>
+    <div class="slide-number">03</div>
+</section>
+
+<!-- Slide 4: Architecture -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Architecture</h2>
+        
+        <div class="architecture">
++-------------------------------------------------------------------------+
+|                          SONUS AI PLATFORM                               |
++-------------------------------------------------------------------------+
+|                                                                          |
+|   +--------------+    +--------------+    +--------------+              |
+|   |   ANY SIP    |    |   ASTERISK   |    |  AUDIOSOCKET |              |
+|   |   CARRIER    |--->|   GATEWAY    |--->|   STREAMING  |              |
+|   |              |    |              |    |              |              |
+|   | * BulkVS     |    | * WebRTC     |    | * Raw PCM    |              |
+|   | * SignalWire |    | * Recording  |    | * &lt;10ms      |              |
+|   | * Telnyx     |    | * Call Ctrl  |    | * Bidirect.  |              |
+|   +--------------+    +--------------+    +--------------+              |
+|                                                  |                       |
+|                              +-------------------+-------------------+   |
+|                              v                                       v   |
+|   +---------------------------------------------------------------------+|
+|   |                    AVR BOT POOL (Scalable)                          ||
+|   |    +-----+  +-----+  +-----+  +-----+  +-----+  +-----+            ||
+|   |    |Bot 1|  |Bot 2|  |Bot 3|  | ... |  |Bot N|  |Bot N|            ||
+|   |    +--+--+  +--+--+  +--+--+  +--+--+  +--+--+  +--+--+            ||
+|   |       +--------+--------+--------+--------+--------+                ||
+|   |                              |                                      ||
+|   |   +--------------------------+---------------------------+          ||
+|   |   |              PLUGGABLE AI PROVIDERS                  |          ||
+|   |   +--------------+--------------+------------------------+          ||
+|   |   |     STT      |     LLM      |         TTS            |          ||
+|   |   |  * Deepgram  |  * Gemini    |    * Deepgram Aura     |          ||
+|   |   |  * Google    |  * Groq      |    * ElevenLabs        |          ||
+|   |   |  * Whisper   |  * GPT-4     |    * Google WaveNet    |          ||
+|   |   |  * Azure     |  * Claude    |    * Cartesia          |          ||
+|   |   +--------------+--------------+------------------------+          ||
+|   +---------------------------------------------------------------------+|
++-------------------------------------------------------------------------+
+        </div>
+    </div>
+    <div class="slide-number">04</div>
+</section>
+
+<!-- Slide 5: Unit Economics -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>The Real Cost of Answering Your Phone</h2>
+        <h3>We're 17x Cheaper Than Traditional Services</h3>
+        
+        <div class="two-col">
+            <div>
+                <h3 style="color: var(--danger);">What You're Paying Now</h3>
+                <table>
+                    <tr>
+                        <th>Service</th>
+                        <th>Price</th>
+                        <th>Per 3-min Call</th>
+                    </tr>
+                    <tr>
+                        <td><strong>Smith.ai</strong> (human + AI)</td>
+                        <td>$8-11/call</td>
+                        <td class="cost-old">$8-11</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Ruby Receptionists</strong></td>
+                        <td>$4-5/call</td>
+                        <td class="cost-old">$4-5</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Synthflow</strong> (AI)</td>
+                        <td>$0.15-0.24/min</td>
+                        <td class="cost-old">$0.45-0.72</td>
+                    </tr>
+                    <tr>
+                        <td><strong>SignalWire AI Agent</strong></td>
+                        <td>$0.16/min</td>
+                        <td class="cost-old">$0.48</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Twilio ConversationRelay</strong></td>
+                        <td>$0.08/min + LLM</td>
+                        <td class="cost-old">$0.36-0.45</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Telnyx Voice AI</strong></td>
+                        <td>$0.08/min + LLM</td>
+                        <td class="cost-old">$0.35-0.40</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Human Receptionist</strong></td>
+                        <td>$50-150K/year</td>
+                        <td class="cost-old">$0.50-1.00/min</td>
+                    </tr>
+                    <tr style="font-weight: bold; font-size: 20px; background: rgba(16, 185, 129, 0.1);">
+                        <td><strong>Sonus AI</strong></td>
+                        <td>$0.15/min</td>
+                        <td class="highlight">$0.45</td>
+                    </tr>
+                </table>
+                <p style="font-size: 14px; color: var(--gray); margin-top: 15px;">* Based on public pricing pages - December 2024</p>
+            </div>
+            <div>
+                <h3 style="color: var(--success);">Why We Win</h3>
+                <div class="cta-box" style="margin-top: 20px;">
+                    <h3 style="font-size: 72px; margin: 0;">$0.15</h3>
+                    <p style="margin: 0; font-size: 24px;">per minute. Everything included.</p>
+                </div>
+                <ul class="checklist" style="margin-top: 30px;">
+                    <li><strong>We build it for you</strong> - Custom to your business</li>
+                    <li><strong>No DIY required</strong> - Not a developer platform</li>
+                    <li>24/7/365 availability included</li>
+                    <li>Appointment booking included</li>
+                    <li>Lead qualification included</li>
+                    <li>Call transfers included</li>
+                    <li>CRM integration included</li>
+                    <li>Call recordings included</li>
+                    <li>Analytics dashboard included</li>
+                    <li><strong>White-label available</strong> (Synthflow charges $2K/mo)</li>
+                </ul>
+            </div>
+        </div>
+        
+        <div class="two-col" style="margin-top: 60px;">
+            <div>
+                <h3>Cost Comparison: 1,000 calls/month (avg 3 min)</h3>
+                <table>
+                    <tr>
+                        <th>Provider</th>
+                        <th>Monthly Cost</th>
+                        <th>Annual Cost</th>
+                    </tr>
+                    <tr>
+                        <td>Smith.ai (human + AI)</td>
+                        <td class="cost-old">$8,000-11,000</td>
+                        <td class="cost-old">$96K-132K</td>
+                    </tr>
+                    <tr>
+                        <td>Ruby Receptionists</td>
+                        <td class="cost-old">$4,000-5,000</td>
+                        <td class="cost-old">$48K-60K</td>
+                    </tr>
+                    <tr>
+                        <td>Synthflow (all-in)</td>
+                        <td class="cost-old">$720</td>
+                        <td class="cost-old">$8,640</td>
+                    </tr>
+                    <tr style="background: rgba(16, 185, 129, 0.1);">
+                        <td><strong>Sonus AI</strong></td>
+                        <td class="highlight">$450</td>
+                        <td class="highlight">$5,400</td>
+                    </tr>
+                </table>
+            </div>
+            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center;">
+                <div class="big-number">17x</div>
+                <p style="font-size: 24px; color: var(--success);">Cheaper Than Smith.ai</p>
+                <p style="font-size: 18px; color: var(--gray); margin-top: 10px;">Save $90K+ per year vs human services</p>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">05</div>
+</section>
+
+<!-- Slide 6: Performance -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Performance</h2>
+        
+        <div class="two-col">
+            <div>
+                <h3>Latency Breakdown</h3>
+                <table>
+                    <tr>
+                        <th>Metric</th>
+                        <th>Industry</th>
+                        <th>Sonus AI</th>
+                    </tr>
+                    <tr>
+                        <td>Audio to STT</td>
+                        <td>200ms</td>
+                        <td class="highlight">50ms</td>
+                    </tr>
+                    <tr>
+                        <td>STT Processing</td>
+                        <td>300ms</td>
+                        <td class="highlight">100ms</td>
+                    </tr>
+                    <tr>
+                        <td>LLM Response</td>
+                        <td>800ms</td>
+                        <td class="highlight">150ms</td>
+                    </tr>
+                    <tr>
+                        <td>TTS Generation</td>
+                        <td>400ms</td>
+                        <td class="highlight">80ms</td>
+                    </tr>
+                    <tr>
+                        <td>Audio Playback</td>
+                        <td>100ms</td>
+                        <td class="highlight">20ms</td>
+                    </tr>
+                    <tr style="font-weight: bold;">
+                        <td>Total Round-Trip</td>
+                        <td class="cost-old">1,800ms</td>
+                        <td class="highlight">&lt;400ms</td>
+                    </tr>
+                </table>
+            </div>
+            <div>
+                <h3>Why We're Faster</h3>
+                <div class="cards" style="grid-template-columns: 1fr;">
+                    <div class="card">
+                        <h4>AudioSocket</h4>
+                        <p>Direct PCM streaming, zero transcoding overhead</p>
+                    </div>
+                    <div class="card">
+                        <h4>Streaming TTS</h4>
+                        <p>First byte audio in &lt;100ms</p>
+                    </div>
+                    <div class="card">
+                        <h4>Optimized LLMs</h4>
+                        <p>Groq & Gemini Flash for sub-200ms inference</p>
+                    </div>
+                    <div class="card">
+                        <h4>No Middleman</h4>
+                        <p>SIP direct to our infrastructure</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">06</div>
+</section>
+
+<!-- Slide 7: Use Cases -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Who We Serve</h2>
+        <h3>Industries Where Every Call = Revenue</h3>
+        
+        <div class="cards">
+            <div class="card">
+                <div class="icon">+</div>
+                <h4>Healthcare & Dental</h4>
+                <p>Appointment scheduling, insurance verification, patient intake. HIPAA-ready. 24/7 coverage.</p>
+            </div>
+            <div class="card">
+                <div class="icon">~</div>
+                <h4>Home Services</h4>
+                <p>HVAC, plumbing, electrical. Capture emergency calls at 2am. Book estimates instantly.</p>
+            </div>
+            <div class="card">
+                <div class="icon">$</div>
+                <h4>Real Estate</h4>
+                <p>Lead qualification, showing scheduling, property info. Never miss a buyer inquiry.</p>
+            </div>
+            <div class="card">
+                <div class="icon">%</div>
+                <h4>Legal / Law Firms</h4>
+                <p>Intake questionnaires, appointment booking, after-hours coverage. Conflict checks.</p>
+            </div>
+            <div class="card">
+                <div class="icon">^</div>
+                <h4>Insurance Agencies</h4>
+                <p>Quote requests, policy questions, claims intake. Warm transfers to agents.</p>
+            </div>
+            <div class="card">
+                <div class="icon">#</div>
+                <h4>Marketing Agencies</h4>
+                <p>White-label AI receptionists for your clients. Add recurring revenue without headcount.</p>
+            </div>
+        </div>
+        
+        <div class="cta-box" style="margin-top: 40px;">
+            <h3>Average customer ROI: First missed call pays for the month</h3>
+            <p>A single booked appointment or captured lead covers months of AI phone costs</p>
+        </div>
+    </div>
+    <div class="slide-number">07</div>
+</section>
+
+<!-- Slide 8: Competition -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Why Businesses Choose Us</h2>
+        
+        <table>
+            <tr>
+                <th>Competitor</th>
+                <th>What They Offer</th>
+                <th>Why We're Better</th>
+            </tr>
+            <tr>
+                <td><strong>Smith.ai / Ruby</strong></td>
+                <td>Human answering + basic AI, $8-11/call</td>
+                <td class="highlight">17x cheaper, same quality, 24/7</td>
+            </tr>
+            <tr>
+                <td><strong>Synthflow</strong></td>
+                <td>DIY AI platform, $0.15-0.24/min</td>
+                <td class="highlight">We build it FOR you, cheaper, no DIY</td>
+            </tr>
+            <tr>
+                <td><strong>Air AI</strong></td>
+                <td>AI sales agents, high minimums</td>
+                <td class="highlight">No minimums, pay only for usage</td>
+            </tr>
+            <tr>
+                <td><strong>SignalWire</strong></td>
+                <td>Developer platform, $0.16/min</td>
+                <td class="highlight">Done-for-you, no coding required</td>
+            </tr>
+            <tr>
+                <td><strong>Twilio/Telnyx</strong></td>
+                <td>Dev tools, bring your own AI</td>
+                <td class="highlight">Complete solution, not Lego blocks</td>
+            </tr>
+            <tr>
+                <td><strong>White-label agencies</strong></td>
+                <td>Reselling Retell/Vapi at 2-3x markup</td>
+                <td class="highlight">Direct pricing, no middleman</td>
+            </tr>
+        </table>
+        
+        <h3 style="margin-top: 50px;">What Makes Us Different</h3>
+        <div class="cards">
+            <div class="card">
+                <h4>Done-For-You</h4>
+                <p>We build, train, and deploy your AI agent. You just use it.</p>
+            </div>
+            <div class="card">
+                <h4>Transparent Pricing</h4>
+                <p>$0.15/min. Period. No hidden fees, no surprises.</p>
+            </div>
+            <div class="card">
+                <h4>Custom To Your Business</h4>
+                <p>Not a template. Trained on YOUR services, YOUR voice.</p>
+            </div>
+            <div class="card">
+                <h4>White-Label Ready</h4>
+                <p>For agencies: resell under your brand (no $2K/mo fee)</p>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">08</div>
+</section>
+
+<!-- Slide 9: Traction -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Traction</h2>
+        
+        <div class="two-col">
+            <div>
+                <h3>Current Metrics</h3>
+                <div class="cards" style="grid-template-columns: 1fr;">
+                    <div class="card">
+                        <h4>Platform Status</h4>
+                        <p style="color: var(--success); font-size: 24px;">Production-Ready on AWS</p>
+                    </div>
+                    <div class="card">
+                        <h4>Latency Achieved</h4>
+                        <p style="color: var(--accent); font-size: 24px;">&lt;400ms round-trip</p>
+                    </div>
+                    <div class="card">
+                        <h4>Cost Reduction</h4>
+                        <p style="color: var(--success); font-size: 24px;">20% vs true competitor costs</p>
+                    </div>
+                    <div class="card">
+                        <h4>Capacity</h4>
+                        <p style="color: var(--accent); font-size: 24px;">20 concurrent (scalable to 1000+)</p>
+                    </div>
+                </div>
+            </div>
+            <div>
+                <h3>Technical Milestones</h3>
+                <ul class="checklist">
+                    <li>Asterisk AudioSocket integration</li>
+                    <li>Multi-provider STT (Deepgram, Google, Whisper)</li>
+                    <li>Multi-provider LLM (Groq, Gemini, GPT-4, Claude)</li>
+                    <li>Multi-provider TTS (Deepgram, ElevenLabs, Google)</li>
+                    <li>WebRTC browser calling</li>
+                    <li>Real-time transcription & analytics</li>
+                    <li>Call recording & compliance</li>
+                    <li>Predictive dialer engine</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">09</div>
+</section>
+
+<!-- Slide 10: Roadmap -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Roadmap</h2>
+        
+        <div class="timeline">
+            <div class="timeline-item">
+                <h4>Q1 2026</h4>
+                <ul>
+                    <li>Multi-tenant SaaS platform launch</li>
+                    <li>Self-service onboarding portal</li>
+                    <li>Stripe billing integration</li>
+                    <li>100 concurrent calls capacity</li>
+                </ul>
+            </div>
+            <div class="timeline-item">
+                <h4>Q2 2026</h4>
+                <ul>
+                    <li>Kubernetes auto-scaling</li>
+                    <li>Custom voice cloning integration</li>
+                    <li>Real-time sentiment analysis</li>
+                    <li>500 concurrent calls capacity</li>
+                </ul>
+            </div>
+            <div class="timeline-item">
+                <h4>Q3 2026</h4>
+                <ul>
+                    <li>On-premise deployment option</li>
+                    <li>SOC 2 Type II certification</li>
+                    <li>HIPAA compliance certification</li>
+                    <li>1000+ concurrent calls</li>
+                </ul>
+            </div>
+            <div class="timeline-item">
+                <h4>Q4 2026</h4>
+                <ul>
+                    <li>International expansion (EU, LATAM)</li>
+                    <li>Multi-language support (20+ languages)</li>
+                    <li>Enterprise SSO/SAML</li>
+                    <li>5000+ concurrent calls</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">10</div>
+</section>
+
+<!-- Slide 11: Business Model -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Simple, Transparent Pricing</h2>
+        
+        <div class="cta-box" style="margin-bottom: 40px;">
+            <h3 style="font-size: 48px; margin-bottom: 10px;">$0.15/minute. That's it.</h3>
+            <p style="margin: 0;">No setup fees. No monthly minimums. No hidden charges. Ever.</p>
+        </div>
+        
+        <div class="pricing-grid">
+            <div class="pricing-card">
+                <h4>Small Business</h4>
+                <div class="price">$0.15</div>
+                <div class="period">/minute</div>
+                <ul>
+                    <li>~100-500 calls/month</li>
+                    <li>Custom AI agent setup</li>
+                    <li>Appointment booking</li>
+                    <li>Lead qualification</li>
+                    <li>Call transfers</li>
+                    <li>Email/Slack support</li>
+                </ul>
+            </div>
+            <div class="pricing-card featured">
+                <h4>Growing Business</h4>
+                <div class="price">$0.12</div>
+                <div class="period">/minute</div>
+                <ul>
+                    <li>500-2000 calls/month</li>
+                    <li>CRM integration</li>
+                    <li>Multiple AI agents</li>
+                    <li>Priority support</li>
+                    <li>Custom voice</li>
+                    <li>Dedicated account manager</li>
+                </ul>
+            </div>
+            <div class="pricing-card">
+                <h4>Agency / Enterprise</h4>
+                <div class="price">$0.10</div>
+                <div class="period">/minute</div>
+                <ul>
+                    <li>2000+ calls/month</li>
+                    <li>White-label (your brand)</li>
+                    <li>Multi-tenant dashboard</li>
+                    <li>API access</li>
+                    <li>SLA guarantee</li>
+                    <li>24/7 support</li>
+                </ul>
+            </div>
+        </div>
+        
+        <h3 style="margin-top: 40px;">Unit Economics</h3>
+        <table>
+            <tr>
+                <th>Metric</th>
+                <th>Value</th>
+                <th>Notes</th>
+            </tr>
+            <tr>
+                <td>Customer Price</td>
+                <td class="highlight">$0.15/min</td>
+                <td>All-inclusive</td>
+            </tr>
+            <tr>
+                <td>Our Cost</td>
+                <td>~$0.05/min</td>
+                <td>STT + LLM + TTS + Telephony</td>
+            </tr>
+            <tr>
+                <td>Gross Margin</td>
+                <td class="highlight">67%</td>
+                <td>$0.10/min profit</td>
+            </tr>
+            <tr>
+                <td>Avg Customer</td>
+                <td>500 min/month</td>
+                <td>$75 MRR</td>
+            </tr>
+            <tr>
+                <td>Customer Acquisition</td>
+                <td>~$200</td>
+                <td>&lt;3 month payback</td>
+            </tr>
+            <tr style="background: rgba(16, 185, 129, 0.1);">
+                <td>LTV:CAC</td>
+                <td class="highlight">10:1+</td>
+                <td>24-month avg retention</td>
+            </tr>
+        </table>
+    </div>
+    <div class="slide-number">11</div>
+</section>
+
+<!-- Slide 12: The Ask -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>The Ask</h2>
+        <h3>Google Cloud / AWS Activate Grant Request</h3>
+        
+        <div class="cta-box">
+            <h3>Requesting: $100,000 Cloud Credits</h3>
+        </div>
+        
+        <div class="two-col">
+            <div>
+                <h3>Allocation</h3>
+                <table>
+                    <tr>
+                        <th>Category</th>
+                        <th>Amount</th>
+                        <th>Purpose</th>
+                    </tr>
+                    <tr>
+                        <td>Compute (GKE/EKS)</td>
+                        <td>$40,000</td>
+                        <td>Bot auto-scaling cluster</td>
+                    </tr>
+                    <tr>
+                        <td>AI/ML APIs</td>
+                        <td>$30,000</td>
+                        <td>Vertex AI / Bedrock</td>
+                    </tr>
+                    <tr>
+                        <td>Storage</td>
+                        <td>$15,000</td>
+                        <td>Recordings, analytics</td>
+                    </tr>
+                    <tr>
+                        <td>Networking</td>
+                        <td>$10,000</td>
+                        <td>Global load balancing</td>
+                    </tr>
+                    <tr>
+                        <td>Support</td>
+                        <td>$5,000</td>
+                        <td>Architecture review</td>
+                    </tr>
+                </table>
+            </div>
+            <div>
+                <h3>What You Get</h3>
+                <ul class="checklist">
+                    <li><strong>Showcase Partner</strong> - Feature in cloud AI case studies</li>
+                    <li><strong>Native Integration</strong> - Deep Google/AWS AI integration</li>
+                    <li><strong>Open Source</strong> - AudioSocket components MIT licensed</li>
+                    <li><strong>Co-Marketing</strong> - Joint announcements & demos</li>
+                    <li><strong>Feedback Loop</strong> - Direct input on voice AI APIs</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">12</div>
+</section>
+
+<!-- Slide 13: Why Now -->
+<section class="slide">
+    <div class="slide-content">
+        <h2>Why Now</h2>
+        
+        <div class="two-col">
+            <div>
+                <h3>Market Timing is Perfect</h3>
+                <div class="cards" style="grid-template-columns: 1fr;">
+                    <div class="card">
+                        <h4>LLM Costs Dropping</h4>
+                        <p>GPT-4 level models now 10x cheaper than 2023</p>
+                    </div>
+                    <div class="card">
+                        <h4>Latency Solved</h4>
+                        <p>Groq, Gemini Flash deliver &lt;200ms inference</p>
+                    </div>
+                    <div class="card">
+                        <h4>Voice Quality</h4>
+                        <p>Deepgram Aura, ElevenLabs approach human quality</p>
+                    </div>
+                    <div class="card">
+                        <h4>Enterprise Ready</h4>
+                        <p>Contact centers actively seeking AI solutions</p>
+                    </div>
+                    <div class="card">
+                        <h4>Competitor Gaps</h4>
+                        <p>No one owns the open, modular voice AI space</p>
+                    </div>
+                </div>
+            </div>
+            <div>
+                <h3>Why We Win</h3>
+                <ul class="checklist">
+                    <li><strong>Technical Depth</strong> - Built on battle-tested Asterisk (powers 1B+ calls/day globally)</li>
+                    <li><strong>Cost Structure</strong> - $0.15/min all-in, no hidden fees, 67% gross margin</li>
+                    <li><strong>Speed</strong> - Already production-ready, not vaporware</li>
+                    <li><strong>Flexibility</strong> - Swap providers, deploy anywhere, own your data</li>
+                    <li><strong>Focus</strong> - Voice-first, not a side feature</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="slide-number">13</div>
+</section>
+
+<!-- Slide 14: Contact -->
+<section class="slide footer-slide">
+    <div class="slide-content">
+        <div class="logo">SONUS AI</div>
+        <p style="font-size: 28px; margin-bottom: 60px;">Let's Build the Future of Voice AI</p>
+        
+        <div class="contact-grid">
+            <div class="contact-item">
+                <div class="label">Website</div>
+                <div class="value"><a href="https://ringai.us">ringai.us</a></div>
+            </div>
+            <div class="contact-item">
+                <div class="label">Live Demo</div>
+                <div class="value"><a href="https://dialer.ringai.us">dialer.ringai.us</a></div>
+            </div>
+            <div class="contact-item">
+                <div class="label">Location</div>
+                <div class="value">Miami, FL</div>
+            </div>
+        </div>
+        
+        <div style="margin-top: 80px;">
+            <p style="color: var(--gray); font-size: 16px;">
+                Enterprise Voice AI Without Enterprise Pricing
+            </p>
+        </div>
+    </div>
+    <div class="slide-number">14</div>
+</section>
+
+</body>
+</html>

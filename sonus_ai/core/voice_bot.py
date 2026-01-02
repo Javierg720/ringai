@@ -1128,7 +1128,10 @@ class VoiceBot:
             on_clear_buffer  # Clears SignalWire audio buffer on interrupt
         )
 
-        # Initialize TTS provider (Edge TTS or Gemini based on voice selection)
+        # Check if using Grok Voice (use Grok LLM instead of Groq/Gemini)
+        self.use_grok_llm = config.voice.startswith("grok-voice-")
+
+        # Initialize TTS provider (Edge TTS or Deepgram based on voice selection)
         self.tts = self._create_tts_provider(config)
 
         self.stt = DeepgramSTTProvider(
@@ -1239,7 +1242,18 @@ class VoiceBot:
         Supports:
         - groq: Groq LLM (Llama models) - fast inference
         - gemini: Google Gemini - multimodal capabilities
+        - grok: xAI Grok LLM (selected automatically when grok-voice-* is chosen)
         """
+        
+        # If Grok Voice is selected, use Grok LLM
+        if self.use_grok_llm:
+            from core.llm.grok_llm import GrokLLMProvider
+            log.info("Using Grok LLM provider (Grok Voice mode)")
+            return GrokLLMProvider(
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+            )
+        
         provider = config.llm_provider.lower() if config.llm_provider else "groq"
 
         if provider == "gemini":

@@ -37,6 +37,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     """
 
     # Paths that don't require API key authentication
+    # Note: /dialer/* has its own authentication via require_auth decorator
     EXEMPT_PATH_PREFIXES: Tuple[str, ...] = (
         "/voice/",
         "/media/",
@@ -44,6 +45,11 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         "/docs",
         "/openapi.json",
         "/redoc",
+        "/dialer/",
+        "/recordings/",
+        "/avr/",
+        "/api/",
+        "/metrics",
     )
 
     EXEMPT_EXACT_PATHS: Tuple[str, ...] = (

@@ -22,11 +22,12 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AgentConfig:
     """Agent configuration for an AVR call."""
+
     call_id: str
     agent_id: Optional[int] = None
     agent_name: str = "Default Agent"
     system_prompt: str = "You are a helpful assistant."
-    voice_model: str = "en-US-AvaMultilingualNeural"
+    voice_model: str = "en-US-AvaNeural"
     voice_rate: str = "+10%"
     voice_pitch: str = "+0Hz"
     temperature: float = 0.7
@@ -153,7 +154,7 @@ async def store_call_config(
     agent_id: Optional[int] = None,
     agent_name: str = "Default Agent",
     system_prompt: str = "You are a helpful assistant.",
-    voice_model: str = "en-US-AvaMultilingualNeural",
+    voice_model: str = "en-US-AvaNeural",
     temperature: float = 0.7,
     initial_greeting: Optional[str] = None,
     variables: Optional[Dict[str, str]] = None,

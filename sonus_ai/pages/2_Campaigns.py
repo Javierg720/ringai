@@ -520,13 +520,19 @@ def render_auto_refresh_controls():
 
 
 def call_dialer_api(endpoint: str, method: str = "POST") -> dict:
-    """Call the dialer API endpoint."""
+    """Call the dialer API endpoint with authentication."""
     try:
         url = f"{API_BASE_URL}{endpoint}"
+        # Include API token for authentication
+        api_token = os.environ.get("API_TOKEN", "sonus_dialer_2024_secure_token")
+        headers = {
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": "application/json",
+        }
         if method == "POST":
-            response = requests.post(url, timeout=10)
+            response = requests.post(url, headers=headers, timeout=10)
         else:
-            response = requests.get(url, timeout=10)
+            response = requests.get(url, headers=headers, timeout=10)
         return response.json()
     except Exception as e:
         return {"error": str(e)}

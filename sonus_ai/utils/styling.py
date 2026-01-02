@@ -1194,6 +1194,7 @@ def render_sidebar(current_page: Optional[str] = None):
         ("Call History", "pages/5_Call_History.py"),
         ("DNC", "pages/6_DNC.py"),
         ("Agents", "pages/7_Agents.py"),
+        ("Web Call", "pages/Web_Call.py"),
         ("Settings", "pages/8_Settings.py"),
     ]
 

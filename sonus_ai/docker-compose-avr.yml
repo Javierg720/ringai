@@ -81,7 +81,7 @@ services:
     restart: unless-stopped
     environment:
       - PORT=6011
-      - VOICE=en-US-AvaMultilingualNeural
+      - VOICE=en-US-AvaNeural
       - RATE=+10%
       - PITCH=+0Hz
     networks:

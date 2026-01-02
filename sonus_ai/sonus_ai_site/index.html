@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sonus AI - Voice AI Agents That Sound Human</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --gradient-start: #00E5FF;
+            --gradient-mid: #7C4DFF;
+            --gradient-end: #FF4081;
+            --bg-dark: #0a0a0f;
+            --bg-card: #12121a;
+            --text-primary: #ffffff;
+            --text-secondary: rgba(255, 255, 255, 0.7);
+            --text-muted: rgba(255, 255, 255, 0.5);
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg-dark);
+            color: var(--text-primary);
+            overflow-x: hidden;
+            line-height: 1.6;
+        }
+
+        /* Gradient Background Animation */
+        .gradient-bg {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1;
+            overflow: hidden;
+        }
+
+        .gradient-bg::before {
+            content: '';
+            position: absolute;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            background: radial-gradient(circle at 30% 30%, rgba(0, 229, 255, 0.08) 0%, transparent 50%),
+                        radial-gradient(circle at 70% 70%, rgba(124, 77, 255, 0.08) 0%, transparent 50%),
+                        radial-gradient(circle at 50% 50%, rgba(255, 64, 129, 0.05) 0%, transparent 50%);
+            animation: gradientMove 20s ease-in-out infinite;
+        }
+
+        @keyframes gradientMove {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            33% { transform: translate(30px, -30px) rotate(120deg); }
+            66% { transform: translate(-20px, 20px) rotate(240deg); }
+        }
+
+        /* Navigation */
+        nav {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 1000;
+            padding: 1rem 4rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: rgba(10, 10, 15, 0.8);
+            backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .logo {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 1.5rem;
+            font-weight: 700;
+        }
+
+        .logo img {
+            height: 60px;
+            width: auto;
+        }
+
+        .nav-links {
+            display: flex;
+            gap: 2.5rem;
+            align-items: center;
+        }
+
+        .nav-links a {
+            color: var(--text-secondary);
+            text-decoration: none;
+            font-size: 0.95rem;
+            font-weight: 500;
+            transition: color 0.2s;
+        }
+
+        .nav-links a:hover {
+            color: var(--text-primary);
+        }
+
+        .nav-btn {
+            padding: 0.7rem 1.5rem;
+            border-radius: 8px;
+            font-weight: 600;
+            font-size: 0.9rem;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .nav-btn-outline {
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: var(--text-primary);
+        }
+
+        .nav-btn-primary {
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid));
+            border: none;
+            color: white;
+        }
+
+        .nav-btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 30px rgba(124, 77, 255, 0.3);
+        }
+
+        /* Hero Section */
+        .hero {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            padding: 6rem 2rem 4rem;
+            position: relative;
+        }
+
+        .hero-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 0.5rem 1rem;
+            background: rgba(124, 77, 255, 0.15);
+            border: 1px solid rgba(124, 77, 255, 0.3);
+            border-radius: 50px;
+            font-size: 0.85rem;
+            color: #a78bfa;
+            margin-bottom: 1.5rem;
+        }
+
+        .hero-badge span {
+            width: 8px;
+            height: 8px;
+            background: #22c55e;
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .hero h1 {
+            font-size: clamp(2.5rem, 6vw, 4rem);
+            font-weight: 800;
+            line-height: 1.1;
+            margin-bottom: 1rem;
+            max-width: 800px;
+        }
+
+        .hero h1 .gradient-text {
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid), var(--gradient-end));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .hero > p {
+            font-size: 1.1rem;
+            color: var(--text-secondary);
+            max-width: 550px;
+            margin-bottom: 2rem;
+        }
+
+        /* Main Demo Container - Inline on page */
+        .demo-container {
+            width: 100%;
+            max-width: 600px;
+            margin: 0 auto;
+        }
+
+        /* Idle State - Try Me Button */
+        .try-me-section {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .try-me-section.hidden {
+            display: none;
+        }
+
+        .try-me-container {
+            position: relative;
+            margin-bottom: 2rem;
+        }
+
+        .try-me-btn {
+            position: relative;
+            width: 180px;
+            height: 180px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.1), rgba(124, 77, 255, 0.1));
+            border: 2px solid rgba(124, 77, 255, 0.3);
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            transition: all 0.3s ease;
+            overflow: hidden;
+        }
+
+        .try-me-btn::before {
+            content: '';
+            position: absolute;
+            inset: -2px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid), var(--gradient-end));
+            z-index: -1;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        .try-me-btn:hover::before {
+            opacity: 1;
+        }
+
+        .try-me-btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 60px rgba(124, 77, 255, 0.4);
+        }
+
+        .try-me-btn .icon {
+            width: 50px;
+            height: 50px;
+            fill: white;
+        }
+
+        .try-me-btn .text {
+            font-size: 1.1rem;
+            font-weight: 600;
+            color: white;
+        }
+
+        .try-me-btn .subtext {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }
+
+        /* Ripple Animation */
+        .ripple {
+            position: absolute;
+            width: 200px;
+            height: 200px;
+            border-radius: 50%;
+            border: 1px solid rgba(124, 77, 255, 0.3);
+            animation: rippleEffect 3s infinite;
+        }
+
+        .ripple:nth-child(2) { animation-delay: 1s; }
+        .ripple:nth-child(3) { animation-delay: 2s; }
+
+        @keyframes rippleEffect {
+            0% { transform: scale(1); opacity: 0.5; }
+            100% { transform: scale(2); opacity: 0; }
+        }
+
+        /* Active State - Voice Interface */
+        .voice-interface {
+            display: none;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .voice-interface.active {
+            display: flex;
+            animation: fadeIn 0.3s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Visualizer */
+        .visualizer-wrapper {
+            width: 100%;
+            padding: 0;
+            margin-top: 2rem;
+        }
+
+        .visualizer-wrapper svg {
+            width: 100%;
+            max-width: 700px;
+            height: 180px;
+            display: block;
+            margin: 0 auto;
+        }
+
+        .bar, .bar-overlay {
+            transform-origin: 50% 50%;
+            transition: transform 0.05s linear;
+            transform: scaleY(0.1);
+        }
+
+        /* Call Status - Hidden */
+        .call-status {
+            display: none;
+        }
+
+        /* Call Controls - Hidden */
+        .call-controls {
+            display: none;
+        }
+
+        /* Transcript - Hidden */
+        .transcript-area {
+            display: none;
+        }
+
+        /* Stats */
+        .stats {
+            display: flex;
+            gap: 3rem;
+            margin-top: 6rem;
+        }
+
+        .stat {
+            text-align: center;
+        }
+
+        .stat-value {
+            font-size: 2rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .stat-label {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-top: 0.25rem;
+        }
+
+        /* Features Section */
+        .features {
+            padding: 5rem 4rem;
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        .section-title {
+            text-align: center;
+            font-size: 2.2rem;
+            font-weight: 700;
+            margin-bottom: 1rem;
+        }
+
+        .section-subtitle {
+            text-align: center;
+            color: var(--text-secondary);
+            max-width: 600px;
+            margin: 0 auto 3rem;
+        }
+
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 1.5rem;
+        }
+
+        .feature-card {
+            background: var(--bg-card);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 16px;
+            padding: 1.75rem;
+            transition: all 0.3s;
+        }
+
+        .feature-card:hover {
+            transform: translateY(-5px);
+            border-color: rgba(124, 77, 255, 0.3);
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
+        }
+
+        .feature-icon {
+            width: 45px;
+            height: 45px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(124, 77, 255, 0.2), rgba(0, 229, 255, 0.2));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.3rem;
+            margin-bottom: 1rem;
+        }
+
+        .feature-card h3 {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 0.5rem;
+        }
+
+        .feature-card p {
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+
+        /* Footer */
+        footer {
+            padding: 3rem;
+            text-align: center;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        footer p {
+            color: var(--text-muted);
+            font-size: 0.9rem;
+        }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            nav {
+                padding: 1rem 1.5rem;
+            }
+
+            .nav-links {
+                display: none;
+            }
+
+            .hero {
+                padding: 5rem 1.5rem 3rem;
+            }
+
+            .stats {
+                flex-wrap: wrap;
+                gap: 1.5rem;
+            }
+
+            .features {
+                padding: 3rem 1.5rem;
+            }
+
+            .demo-container {
+                padding: 0 1rem;
+            }
+        }
+
+        /* Modal Popup */
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.7);
+            z-index: 2000;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .modal-overlay.show {
+            display: flex;
+            opacity: 1;
+        }
+
+        .modal-container {
+            background: var(--bg-card);
+            border-radius: 20px;
+            padding: 2.5rem;
+            max-width: 500px;
+            width: 100%;
+            max-height: 90vh;
+            overflow-y: auto;
+            position: relative;
+            transform: scale(0.9);
+            transition: transform 0.3s ease;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .modal-overlay.show .modal-container {
+            transform: scale(1);
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 1rem;
+            right: 1rem;
+            width: 36px;
+            height: 36px;
+            border: none;
+            background: rgba(255,255,255,0.1);
+            border-radius: 50%;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+        }
+
+        .modal-close:hover {
+            background: rgba(255,255,255,0.2);
+        }
+
+        .modal-close svg {
+            width: 20px;
+            height: 20px;
+            fill: var(--text-secondary);
+        }
+
+        .modal-header {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+
+        .modal-header h2 {
+            font-size: 1.75rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+
+        .modal-header p {
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            margin-bottom: 1.25rem;
+        }
+
+        .form-group label {
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+
+        .form-group input, .form-group textarea {
+            padding: 0.875rem 1rem;
+            border: 1px solid rgba(255,255,255,0.2);
+            border-radius: 8px;
+            font-size: 1rem;
+            font-family: inherit;
+            transition: all 0.2s ease;
+            background: rgba(255,255,255,0.05);
+            color: var(--text-primary);
+        }
+
+        .form-group input:focus, .form-group textarea:focus {
+            outline: none;
+            border-color: var(--gradient-mid);
+            box-shadow: 0 0 0 3px rgba(124, 77, 255, 0.2);
+        }
+
+        .form-group input::placeholder, .form-group textarea::placeholder {
+            color: var(--text-muted);
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 1rem;
+        }
+
+        .form-row .form-group {
+            margin-bottom: 0;
+        }
+
+        .submit-btn {
+            width: 100%;
+            padding: 1.1rem;
+            background: linear-gradient(135deg, var(--gradient-start), var(--gradient-mid));
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1.05rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            margin-top: 0.5rem;
+        }
+
+        .submit-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 30px rgba(124, 77, 255, 0.3);
+        }
+
+        .form-footer {
+            text-align: center;
+            margin-top: 1rem;
+            color: var(--text-muted);
+            font-size: 0.8rem;
+        }
+
+        .success-message {
+            display: none;
+            text-align: center;
+            padding: 1rem;
+        }
+
+        .success-message.show {
+            display: block;
+        }
+
+        .success-icon {
+            width: 70px;
+            height: 70px;
+            background: rgba(124, 77, 255, 0.2);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0 auto 1.25rem;
+        }
+
+        .success-icon svg {
+            width: 35px;
+            height: 35px;
+            fill: var(--gradient-mid);
+        }
+
+        .success-message h3 {
+            font-size: 1.4rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+
+        .success-message p {
+            color: var(--text-secondary);
+            margin-bottom: 1.25rem;
+            font-size: 0.95rem;
+        }
+
+    </style>
+</head>
+<body>
+    <div class="gradient-bg"></div>
+
+    <!-- Navigation -->
+    <nav>
+        <div class="logo">
+            <!-- Sonus AI Logo -->
+            <img src="logo3.png" alt="Sonus AI" style="height: 60px; width: auto;">
+            <span style="color: white; font-weight: 700; font-size: 1.8rem;">Sonus AI</span>
+        </div>
+        <div class="nav-links">
+            <a href="#">Features</a>
+            <a href="#">Pricing</a>
+            <a href="#">Docs</a>
+            <a href="#">Blog</a>
+            <button class="nav-btn nav-btn-outline">Sign In</button>
+            <button class="nav-btn nav-btn-primary" onclick="openModal()">Get Started</button>
+        </div>
+    </nav>
+
+    <!-- Hero Section -->
+    <section class="hero">
+        <div class="hero-badge">
+            <span></span>
+            15¢/min all-in — We Build Your AI Phone Agent
+        </div>
+        
+        <h1>
+            Voice AI agents<br>
+            <span class="gradient-text">that sound human</span>
+        </h1>
+        
+        <p>Build, deploy, and scale intelligent voice agents. First 1,000 calls FREE.</p>
+
+        <!-- Demo Container - Inline on page -->
+        <div class="demo-container">
+            
+            <!-- Idle State: Try Me Button -->
+            <div class="try-me-section" id="tryMeSection">
+                <div class="try-me-container">
+                    <div class="ripple"></div>
+                    <div class="ripple"></div>
+                    <div class="ripple"></div>
+                    <button class="try-me-btn" id="tryMeBtn">
+                        <svg class="icon" viewBox="0 0 24 24">
+                            <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/>
+                        </svg>
+                        <span class="text">Try Me</span>
+                        <span class="subtext">Click to talk</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Active State: Voice Interface -->
+            <div class="voice-interface" id="voiceInterface">
+                <!-- Visualizer -->
+                <div class="visualizer-wrapper">
+                    <svg viewBox="0 0 160 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <g id="visualizer-container">
+                            <rect id="bar-0" class="bar" x="3" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
+                            <rect id="bar-1" class="bar" x="15" y="0" width="8" height="100" rx="4" fill="#00E5FF" />
+                            <rect id="bar-2" class="bar" x="27" y="0" width="8" height="100" rx="4" fill="#00B8D4" />
+                            <rect id="bar-3" class="bar" x="39" y="0" width="8" height="100" rx="4" fill="#2979FF" />
+                            <rect id="bar-4" class="bar" x="51" y="0" width="8" height="100" rx="4" fill="#448AFF" />
+                            <rect id="bar-5" class="bar" x="63" y="0" width="8" height="100" rx="4" fill="#7C4DFF" />
+                            <rect id="bar-6" class="bar" x="75" y="0" width="8" height="100" rx="4" fill="#E040FB" />
+                            <rect id="bar-7" class="bar" x="87" y="0" width="8" height="100" rx="4" fill="#FF4081" />
+                            <rect id="bar-8" class="bar" x="99" y="0" width="8" height="100" rx="4" fill="#FF5252" />
+                            <rect id="bar-9" class="bar" x="111" y="0" width="8" height="100" rx="4" fill="#FF6E40" />
+                            <rect id="bar-10" class="bar" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
+                            <rect id="bar-11" class="bar" x="135" y="0" width="8" height="100" rx="4" fill="#FFC107" />
+                            <rect id="bar-12" class="bar" x="147" y="0" width="8" height="100" rx="4" fill="#FFD740" />
+                            <!-- Overlay -->
+                            <rect id="bar-0-overlay" class="bar-overlay" x="3" y="0" width="8" height="100" rx="4" fill="#008C9E" />
+                            <rect id="bar-1-overlay" class="bar-overlay" x="15" y="0" width="8" height="100" rx="4" fill="#008C9E" />
+                            <rect id="bar-2-overlay" class="bar-overlay" x="27" y="0" width="8" height="100" rx="4" fill="#005C6B" />
+                            <rect id="bar-3-overlay" class="bar-overlay" x="39" y="0" width="8" height="100" rx="4" fill="#003E99" />
+                            <rect id="bar-4-overlay" class="bar-overlay" x="51" y="0" width="8" height="100" rx="4" fill="#1E40FF" />
+                            <rect id="bar-5-overlay" class="bar-overlay" x="63" y="0" width="8" height="100" rx="4" fill="#4800CC" />
+                            <rect id="bar-6-overlay" class="bar-overlay" x="75" y="0" width="8" height="100" rx="4" fill="#A000C8" />
+                            <rect id="bar-7-overlay" class="bar-overlay" x="87" y="0" width="8" height="100" rx="4" fill="#C20042" />
+                            <rect id="bar-8-overlay" class="bar-overlay" x="99" y="0" width="8" height="100" rx="4" fill="#CC002C" />
+                            <rect id="bar-9-overlay" class="bar-overlay" x="111" y="0" width="8" height="100" rx="4" fill="#CC3000" />
+                            <rect id="bar-10-overlay" class="bar-overlay" x="123" y="0" width="8" height="100" rx="4" fill="#CC7300" />
+                            <rect id="bar-11-overlay" class="bar-overlay" x="135" y="0" width="8" height="100" rx="4" fill="#CC9000" />
+                            <rect id="bar-12-overlay" class="bar-overlay" x="147" y="0" width="8" height="100" rx="4" fill="#CC9D00" />
+                        </g>
+                    </svg>
+                </div>
+
+                <div class="call-status" id="callStatus">Connecting...</div>
+
+                <div class="call-controls">
+                    <button class="call-btn call-btn-end" id="endCall">📵</button>
+                </div>
+
+                <div class="transcript-area" id="transcript"></div>
+            </div>
+        </div>
+
+        <div class="stats">
+            <div class="stat">
+                <div class="stat-value">15¢</div>
+                <div class="stat-label">Per Minute</div>
+            </div>
+            <div class="stat">
+                <div class="stat-value">&lt;500ms</div>
+                <div class="stat-label">Latency</div>
+            </div>
+            <div class="stat">
+                <div class="stat-value">1,000</div>
+                <div class="stat-label">Free Calls</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="features">
+        <h2 class="section-title">Why Sonus AI?</h2>
+        <p class="section-subtitle">We build it FOR you. No DIY platforms. Just results.</p>
+        
+        <div class="features-grid">
+            <div class="feature-card">
+                <div class="feature-icon">💰</div>
+                <h3>15¢ Per Minute</h3>
+                <p>Full AI calls including telephony, TTS, STT, and LLM. Competitors charge 20-30¢+.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🎯</div>
+                <h3>Natural Voices</h3>
+                <p>Free Edge TTS with natural-sounding voices. No robotic Siri impressions here.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">⚡</div>
+                <h3>Ultra-Low Latency</h3>
+                <p>Sub-500ms response times. Conversations flow naturally without awkward pauses.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🔌</div>
+                <h3>Easy Integration</h3>
+                <p>Plug-and-play with Twilio. Go live in minutes, not weeks.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">📈</div>
+                <h3>Built for Scale</h3>
+                <p>Handle 10 calls or 10 million. Run unlimited concurrent bots.</p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🎁</div>
+                <h3>Free Trial</h3>
+                <p>First 1,000 calls completely free. No credit card required.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer>
+        <p style="margin-bottom: 0.5rem;">&copy; 2024 Sonus AI. All rights reserved. | Powered by RingAI Technology</p>
+        <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem;">
+            &copy; 2024-2025 Ring AI. All rights reserved. Ring AI is a technology brand owned and operated by Lendciti LLC, a Delaware registered company.
+        </p>
+    </footer>
+
+    <script>
+        // ============================================================
+        // SONUS AI VOICE DEMO - INLINE VERSION
+        // ============================================================
+        
+        const CONFIG = {
+            serverUrl: 'http://localhost:8765',  // Local Grok voice bridge
+            agentName: 'Grok'
+        };
+
+        // Elements
+        const tryMeBtn = document.getElementById('tryMeBtn');
+        const tryMeSection = document.getElementById('tryMeSection');
+        const voiceInterface = document.getElementById('voiceInterface');
+        const endCallBtn = document.getElementById('endCall');
+        const callStatus = document.getElementById('callStatus');
+        const transcript = document.getElementById('transcript');
+
+        // State
+        let ws = null;
+        let isInCall = false;
+        let recognition = null;
+        let audioQueue = [];
+        let isPlaying = false;
+        let isSpeaking = false;
+        const audio = new Audio();
+
+        // Visualizer
+        const barElements = [];
+        const overlayElements = [];
+        const NUM_BARS = 13;
+        const CENTER_INDEX = 6;
+        let rippleStateStartTime = Date.now();
+        let currentPeakDistance = 0;
+        let audioContext = null;
+        let analyser = null;
+        let visualizerRunning = false;
+
+        // Setup visualizer elements
+        for (let i = 0; i < NUM_BARS; i++) {
+            barElements.push(document.getElementById(`bar-${i}`));
+            overlayElements.push(document.getElementById(`bar-${i}-overlay`));
+        }
+
+        function generateDampening(peakDist) {
+            const dampening = [];
+            const PEAK_TAPER = [1.5, 0.95, 0.9, 0.8, 0.7, 0.5, 0.3];
+            const maxPeak = PEAK_TAPER[peakDist];
+            for (let dist = 0; dist <= CENTER_INDEX; dist++) {
+                let value;
+                if (dist === peakDist) value = maxPeak;
+                else if (Math.abs(dist - peakDist) === 1) value = maxPeak * 0.6;
+                else if (Math.abs(dist - peakDist) === 2) value = maxPeak * 0.4;
+                else value = maxPeak * 0.2;
+                dampening[dist] = Math.max(0.1, value);
+            }
+            return dampening;
+        }
+
+        function renderVisualizer() {
+            if (!visualizerRunning) return;
+            requestAnimationFrame(renderVisualizer);
+
+            const now = Date.now();
+            if (now - rippleStateStartTime > 150) {
+                currentPeakDistance = (currentPeakDistance + 1) % 7;
+                rippleStateStartTime = now;
+            }
+
+            const dampening = generateDampening(currentPeakDistance);
+            let avgVolume = 0;
+
+            if (analyser) {
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                analyser.getByteFrequencyData(dataArray);
+                avgVolume = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+            }
+
+            const baseScale = Math.max(0.1, (avgVolume / 255) * 2.5 + 0.1);
+
+            for (let i = 0; i < NUM_BARS; i++) {
+                const dist = Math.abs(i - CENTER_INDEX);
+                const scale = Math.min(1.0, baseScale * dampening[dist]);
+                const overlayScale = Math.max(0.12, scale * 0.5);
+                
+                if (barElements[i]) {
+                    barElements[i].style.transform = `scaleY(${scale})`;
+                    overlayElements[i].style.transform = `scaleY(${overlayScale})`;
+                }
+            }
+        }
+
+        // Connect audio to visualizer
+        function connectAudioToVisualizer() {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256;
+                analyser.smoothingTimeConstant = 0.8;
+            }
+
+            if (!audio._visualizerConnected) {
+                try {
+                    const source = audioContext.createMediaElementSource(audio);
+                    source.connect(analyser);
+                    analyser.connect(audioContext.destination);
+                    audio._visualizerConnected = true;
+                } catch (e) {
+                    console.log('Audio connection:', e.message);
+                }
+            }
+
+            if (audioContext.state === 'suspended') {
+                audioContext.resume();
+            }
+        }
+
+        // WebSocket
+        function connect() {
+            const url = CONFIG.serverUrl.replace('http', 'ws') + '/ws';
+            ws = new WebSocket(url);
+            
+            ws.onopen = () => {
+                console.log('WebSocket connected');
+                // Auto-start the call
+                startCall();
+            };
+            
+            ws.onmessage = (e) => {
+                const msg = JSON.parse(e.data);
+                if (msg.type === 'audio') playAudio(msg.data);
+                else if (msg.type === 'transcript' && msg.is_final) addMsg(msg.text, msg.speaker);
+            };
+            
+            ws.onerror = () => {
+                callStatus.textContent = 'Connection error - retrying...';
+            };
+            
+            ws.onclose = () => {
+                if (isInCall) {
+                    setTimeout(() => connect(), 2000);
+                }
+            };
+        }
+
+        function addMsg(text, who) {
+            const div = document.createElement('div');
+            div.className = 'transcript-msg ' + who;
+            div.innerHTML = `<div class="transcript-label">${who === 'bot' ? CONFIG.agentName : 'You'}</div>${text}`;
+            transcript.appendChild(div);
+            transcript.scrollTop = transcript.scrollHeight;
+        }
+
+        function playAudio(data) {
+            audioQueue.push(data);
+            if (!isPlaying) nextAudio();
+        }
+
+        let currentBlobUrl = null;
+        
+        function nextAudio() {
+            // Revoke previous blob URL to prevent memory leaks
+            if (currentBlobUrl) {
+                URL.revokeObjectURL(currentBlobUrl);
+                currentBlobUrl = null;
+            }
+            
+            if (!audioQueue.length) {
+                isPlaying = false;
+                isSpeaking = false;
+                callStatus.textContent = 'Listening...';
+                callStatus.className = 'call-status active';
+                if (isInCall && !isSpeaking) try { recognition.start(); } catch(e) {}
+                return;
+            }
+            
+            isPlaying = true;
+            isSpeaking = true;
+            callStatus.textContent = CONFIG.agentName + ' is speaking...';
+            callStatus.className = 'call-status speaking';
+            // Stop recognition while bot speaks to prevent echo
+            if (recognition) try { recognition.stop(); } catch(e) {}
+            
+            const data = audioQueue.shift();
+            try {
+                const blob = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'audio/mpeg' });
+                currentBlobUrl = URL.createObjectURL(blob);
+                audio.src = currentBlobUrl;
+                audio.volume = 1.0;
+                // Preload audio to avoid gaps
+                audio.load();
+                const playPromise = audio.play();
+                if (playPromise !== undefined) {
+                    playPromise.catch(() => nextAudio());
+                }
+            } catch(e) { nextAudio(); }
+        }
+        
+        audio.onended = function() {
+            // Remove delay to prevent artificial gaps, rely on browser buffering
+            nextAudio();
+        };
+
+        // Speech Recognition
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        function initSR() {
+            if (!SR) return;
+            recognition = new SR();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.lang = 'en-US';
+            
+            recognition.onresult = (e) => {
+                let hasInterim = false;
+                let final = '';
+                
+                for (let i = e.resultIndex; i < e.results.length; i++) {
+                    if (e.results[i].isFinal) {
+                        final += e.results[i][0].transcript;
+                    } else {
+                        hasInterim = true;
+                    }
+                }
+                
+                // Interrupt bot if user starts speaking while bot is talking
+                if (hasInterim && isSpeaking) {
+                    // Send interrupt signal
+                    if (ws && ws.readyState === 1) {
+                        ws.send(JSON.stringify({ type: 'interrupt' }));
+                    }
+                    // Stop audio immediately
+                    audio.pause();
+                    audio.currentTime = 0;
+                    audioQueue = [];
+                    isPlaying = false;
+                    isSpeaking = false;
+                    callStatus.textContent = 'Listening...';
+                }
+                
+                if (final && ws && ws.readyState === 1) {
+                    addMsg(final, 'user');
+                    ws.send(JSON.stringify({ type: 'text', text: final }));
+                }
+            };
+            
+            recognition.onend = () => {
+                // Only restart recognition if not speaking (prevents echo)
+                if (isInCall && !isSpeaking) try { recognition.start(); } catch(e) {}
+            };
+        }
+
+        function startCall() {
+            if (!SR) {
+                callStatus.textContent = 'Please use Chrome for voice';
+                return;
+            }
+            
+            isInCall = true;
+            transcript.innerHTML = '';
+            
+            initSR();
+            connectAudioToVisualizer();
+            
+            // Start visualizer
+            visualizerRunning = true;
+            renderVisualizer();
+            
+            if (ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'start' }));
+            }
+            
+            callStatus.textContent = 'Connecting...';
+            callStatus.className = 'call-status';
+        }
+
+        function endCall() {
+            isInCall = false;
+            isSpeaking = false;
+            visualizerRunning = false;
+            
+            if (recognition) try { recognition.stop(); } catch(e) {}
+            recognition = null;
+            audio.pause();
+            audioQueue = [];
+            isPlaying = false;
+            
+            if (ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'stop' }));
+                ws.close();
+            }
+            ws = null;
+            
+            // Switch back to Try Me button
+            voiceInterface.classList.remove('active');
+            tryMeSection.classList.remove('hidden');
+            
+            // Reset bars
+            for (let i = 0; i < NUM_BARS; i++) {
+                if (barElements[i]) {
+                    barElements[i].style.transform = 'scaleY(0.1)';
+                    overlayElements[i].style.transform = 'scaleY(0.1)';
+                }
+            }
+        }
+
+        // Try Me Button - starts conversation immediately
+        tryMeBtn.onclick = () => {
+            // Switch UI
+            tryMeSection.classList.add('hidden');
+            voiceInterface.classList.add('active');
+            
+            // Connect and start
+            connect();
+        };
+
+        endCallBtn.onclick = endCall;
+
+        // Keep alive
+        setInterval(() => { 
+            if (ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'ping' })); 
+            }
+        }, 30000);
+    </script>
+
+    <!-- Contact Form Modal -->
+    <div class="modal-overlay" id="contactModal">
+        <div class="modal-container">
+            <button class="modal-close" onclick="closeModal()">
+                <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+            </button>
+            
+            <div class="modal-header">
+                <h2>Get In Touch</h2>
+                <p>Fill out the form below and a team member will contact you within 24 hours.</p>
+            </div>
+            
+            <form id="contactForm" action="https://formsubmit.co/contact@sonusai.com" method="POST">
+                <input type="hidden" name="_subject" value="New Lead from Sonus AI Website">
+                <input type="hidden" name="_captcha" value="false">
+                <input type="hidden" name="_template" value="table">
+                <input type="text" name="_honey" style="display:none">
+                
+                <div class="form-row" style="margin-bottom: 1.25rem;">
+                    <div class="form-group">
+                        <label for="firstName">First Name *</label>
+                        <input type="text" id="firstName" name="First Name" placeholder="John" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="lastName">Last Name *</label>
+                        <input type="text" id="lastName" name="Last Name" placeholder="Smith" required>
+                    </div>
+                </div>
+                
+                <div class="form-group">
+                    <label for="businessName">Business Name *</label>
+                    <input type="text" id="businessName" name="Business Name" placeholder="Your Company" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="email">Email Address *</label>
+                    <input type="email" id="email" name="Email" placeholder="john@company.com" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="phone">Phone Number *</label>
+                    <input type="tel" id="phone" name="Phone" placeholder="(555) 555-5555" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="message">How can we help? (optional)</label>
+                    <textarea id="message" name="Message" rows="3" placeholder="Tell us about your business and what you're looking for..."></textarea>
+                </div>
+                
+                <button type="submit" class="submit-btn">Submit</button>
+                
+                <div class="form-footer">
+                    🔒 Your information is secure and will never be shared.
+                </div>
+            </form>
+            
+            <div class="success-message" id="successMessage">
+                <div class="success-icon">
+                    <svg viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                </div>
+                <h3>Message Sent!</h3>
+                <p>Thank you for your interest! A team member will reach out to you shortly.</p>
+                <button class="submit-btn" onclick="closeModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Modal functions
+        function openModal() {
+            document.getElementById('contactModal').classList.add('show');
+            document.body.style.overflow = 'hidden';
+        }
+        
+        function closeModal() {
+            document.getElementById('contactModal').classList.remove('show');
+            document.body.style.overflow = '';
+        }
+        
+        // Close modal on outside click
+        document.getElementById('contactModal').addEventListener('click', function(e) {
+            if (e.target === this) closeModal();
+        });
+        
+        // Close on Escape key
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') closeModal();
+        });
+        
+        // Form submission
+        document.getElementById('contactForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+            const form = this;
+            const formData = new FormData(form);
+            
+            fetch(form.action, {
+                method: 'POST',
+                body: formData,
+                headers: { 'Accept': 'application/json' }
+            }).then(response => {
+                if (response.ok) {
+                    form.style.display = 'none';
+                    document.getElementById('successMessage').classList.add('show');
+                }
+            }).catch(error => {
+                alert('There was an error. Please try again.');
+            });
+        });
+    </script>
+</body>
+</html>

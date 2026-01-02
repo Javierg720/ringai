@@ -20,6 +20,7 @@ class TelephonyProviderType(Enum):
 
     ASTERISK = "asterisk"
     SIGNALWIRE = "signalwire"
+    AMAZON_CONNECT = "amazon_connect"
 
 
 @dataclass
@@ -199,6 +200,11 @@ def get_telephony_provider(
         from core.signalwire_manager import SignalWireManager
 
         return SignalWireManager()
+
+    elif provider_type == TelephonyProviderType.AMAZON_CONNECT:
+        from core.amazon_connect import AmazonConnectProvider
+
+        return AmazonConnectProvider()
 
     else:
         raise ValueError(f"Unknown telephony provider type: {provider_type}")

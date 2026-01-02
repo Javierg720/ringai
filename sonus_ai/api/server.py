@@ -1297,7 +1297,7 @@ async def get_avr_config(call_id: str):
         "call_id": call_id,
         "found": False,
         "systemPrompt": "You are Ava, a friendly AI voice assistant. Be helpful, concise, and conversational.",
-        "voice": "en-US-AvaMultilingualNeural",
+        "voice": "en-US-AvaNeural",
         "rate": "+10%",
         "pitch": "+0Hz",
         "temperature": 0.7,
@@ -1365,7 +1365,7 @@ async def originate_avr_call(
 
     # Load agent configuration if agent_id provided
     system_prompt = "You are a helpful AI assistant. Be concise and friendly."
-    voice_model = "en-US-AvaMultilingualNeural"
+    voice_model = "en-US-AvaNeural"
     temperature = 0.7
     initial_greeting = None
     agent_name = "Default Agent"
@@ -1548,7 +1548,7 @@ async def webphone_test_call(
 
     # Extract agent settings
     system_prompt = agent.get("prompt", "You are a helpful AI assistant.")
-    voice_model = agent.get("voice_model", "en-US-AvaMultilingualNeural")
+    voice_model = agent.get("voice_model", "en-US-AvaNeural")
     temperature = agent.get("temperature", 0.7)
 
     # Store config (the actual AudioSocket UUID will be different, but

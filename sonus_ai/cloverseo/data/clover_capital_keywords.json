@@ -1,0 +1,209 @@
+{
+  "categories": {
+    "support_frustrations": {
+      "name": "Support & Contact Frustrations",
+      "intent": "highest",
+      "keywords": [
+        "clover capital customer service",
+        "clover capital phone number",
+        "clover capital support",
+        "clover capital complaints",
+        "clover capital reviews",
+        "clover capital contact",
+        "clover capital help",
+        "clover capital customer service number",
+        "clover capital support phone",
+        "clover capital representative",
+        "clover capital agent",
+        "clover capital hotline",
+        "clover capital helpline",
+        "clover capital service",
+        "clover capital assistance",
+        "how to contact clover capital",
+        "clover capital email",
+        "clover capital live chat",
+        "clover capital callback",
+        "clover capital escalation"
+      ]
+    },
+    "funding_issues": {
+      "name": "Funding & Loan Problems",
+      "intent": "emergency",
+      "keywords": [
+        "clover capital loan denied",
+        "clover capital application rejected",
+        "clover capital funding delayed",
+        "clover capital not approved",
+        "clover capital loan problems",
+        "clover capital funding issues",
+        "clover capital application status",
+        "clover capital pending approval",
+        "clover capital loan declined",
+        "clover capital rejection reason",
+        "clover capital requirements",
+        "clover capital eligibility",
+        "clover capital qualification",
+        "clover capital minimum requirements",
+        "clover capital credit score",
+        "clover capital approval time",
+        "clover capital how long",
+        "clover capital funding time",
+        "clover capital disbursement",
+        "clover capital money not received"
+      ]
+    },
+    "fees_billing": {
+      "name": "Fees, Rates & Billing",
+      "intent": "switch-ready",
+      "keywords": [
+        "clover capital fees",
+        "clover capital rates",
+        "clover capital interest rate",
+        "clover capital hidden fees",
+        "clover capital factor rate",
+        "clover capital daily payment",
+        "clover capital weekly payment",
+        "clover capital payment too high",
+        "clover capital overcharged",
+        "clover capital billing error",
+        "clover capital double charged",
+        "clover capital payment problems",
+        "clover capital ach failed",
+        "clover capital nsf fee",
+        "clover capital late fee",
+        "clover capital prepayment penalty",
+        "clover capital payoff amount",
+        "clover capital balance",
+        "clover capital statement",
+        "clover capital cost breakdown"
+      ]
+    },
+    "contract_cancellation": {
+      "name": "Contract & Cancellation",
+      "intent": "switch-ready",
+      "keywords": [
+        "cancel clover capital",
+        "clover capital cancellation",
+        "clover capital early payoff",
+        "clover capital contract terms",
+        "clover capital agreement",
+        "clover capital termination",
+        "stop clover capital payments",
+        "clover capital refund",
+        "clover capital buyout",
+        "get out of clover capital",
+        "clover capital lawsuit",
+        "clover capital legal",
+        "clover capital bbb complaints",
+        "clover capital scam",
+        "clover capital ripoff",
+        "clover capital fraud",
+        "clover capital predatory",
+        "clover capital settlement",
+        "clover capital class action",
+        "clover capital attorney"
+      ]
+    },
+    "alternatives": {
+      "name": "Alternatives & Comparisons",
+      "intent": "high",
+      "keywords": [
+        "clover capital alternative",
+        "clover capital vs",
+        "better than clover capital",
+        "clover capital competitors",
+        "companies like clover capital",
+        "clover capital or",
+        "switch from clover capital",
+        "clover capital replacement",
+        "instead of clover capital",
+        "clover capital comparison"
+      ]
+    },
+    "account_issues": {
+      "name": "Account & Portal Issues",
+      "intent": "high",
+      "keywords": [
+        "clover capital login",
+        "clover capital portal",
+        "clover capital account",
+        "clover capital dashboard",
+        "clover capital online",
+        "clover capital app",
+        "clover capital sign in",
+        "clover capital password reset",
+        "clover capital locked out",
+        "clover capital access denied"
+      ]
+    }
+  },
+  "geo_modifiers": {
+    "major_cities": [
+      "New York", "Los Angeles", "Chicago", "Houston", "Phoenix",
+      "Philadelphia", "San Antonio", "San Diego", "Dallas", "San Jose",
+      "Austin", "Jacksonville", "Fort Worth", "Columbus", "Charlotte",
+      "San Francisco", "Indianapolis", "Seattle", "Denver", "Boston",
+      "El Paso", "Nashville", "Detroit", "Oklahoma City", "Portland",
+      "Las Vegas", "Memphis", "Louisville", "Baltimore", "Milwaukee",
+      "Albuquerque", "Tucson", "Fresno", "Mesa", "Sacramento",
+      "Atlanta", "Kansas City", "Colorado Springs", "Miami", "Raleigh",
+      "Omaha", "Long Beach", "Virginia Beach", "Oakland", "Minneapolis",
+      "Tulsa", "Tampa", "Arlington", "New Orleans", "Wichita",
+      "Cleveland", "Bakersfield", "Aurora", "Anaheim", "Honolulu",
+      "Santa Ana", "Riverside", "Corpus Christi", "Lexington", "Stockton",
+      "St. Louis", "Pittsburgh", "Cincinnati", "Anchorage", "Henderson",
+      "Greensboro", "Plano", "Newark", "Lincoln", "Orlando",
+      "Irvine", "Toledo", "Jersey City", "Chula Vista", "Durham",
+      "Fort Wayne", "St. Petersburg", "Laredo", "Buffalo", "Madison",
+      "Lubbock", "Chandler", "Scottsdale", "Reno", "Glendale",
+      "Norfolk", "Winston-Salem", "North Las Vegas", "Gilbert", "Chesapeake",
+      "Irving", "Hialeah", "Garland", "Fremont", "Boise",
+      "Richmond", "Baton Rouge", "Spokane", "Des Moines", "Tacoma"
+    ],
+    "states": [
+      "Alabama", "Alaska", "Arizona", "Arkansas", "California",
+      "Colorado", "Connecticut", "Delaware", "Florida", "Georgia",
+      "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa",
+      "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland",
+      "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri",
+      "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey",
+      "New Mexico", "New York", "North Carolina", "North Dakota", "Ohio",
+      "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina",
+      "South Dakota", "Tennessee", "Texas", "Utah", "Vermont",
+      "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming"
+    ]
+  },
+  "industries": [
+    "restaurant", "retail", "salon", "spa", "bar", "food truck",
+    "auto repair", "medical practice", "dental office", "law firm",
+    "construction", "landscaping", "plumbing", "electrician", "hvac",
+    "trucking", "cleaning service", "daycare", "gym", "fitness studio",
+    "coffee shop", "bakery", "florist", "pet store", "liquor store",
+    "convenience store", "gas station", "car wash", "laundromat", "dry cleaner",
+    "tattoo shop", "barbershop", "nail salon", "massage therapy", "chiropractic",
+    "pharmacy", "urgent care", "veterinary", "real estate", "insurance agency"
+  ],
+  "content_templates": {
+    "empathy_openers": [
+      "Dealing with {problem} can be incredibly frustrating for business owners.",
+      "You're not alone—many businesses struggle with {problem}.",
+      "We understand how stressful it is when {problem} affects your business.",
+      "Nothing is more frustrating than {problem} when you're trying to run a business.",
+      "If you're experiencing {problem}, we're here to help you find a solution."
+    ],
+    "cta_phrases": [
+      "Looking for a better funding partner? CapClover is here to help.",
+      "Get the funding support your business deserves.",
+      "Transparent terms, responsive support, fast funding.",
+      "Skip the runaround—talk to a real person at CapClover.",
+      "Business funding up to $500K with support that actually responds."
+    ]
+  },
+  "company_info": {
+    "name": "CapClover",
+    "phone": "(971) 408-0163",
+    "tagline": "Business Funding Made Simple",
+    "max_funding": "$500,000",
+    "disclaimer": "CapClover is an independent business funding provider. We are not affiliated with, endorsed by, or connected to Clover Capital or any of its subsidiaries. All trademarks belong to their respective owners."
+  }
+}

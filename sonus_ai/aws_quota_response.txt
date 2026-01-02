@@ -1,0 +1,80 @@
+Subject: Re: Case #[Case Number] - Amazon Connect Concurrent Campaign Active Calls Limit Increase
+
+Hello AWS Support Team,
+
+Thank you for your response. Here are the detailed answers to your questions:
+
+1. **Amazon Connect Instance ARN:**
+   arn:aws:connect:us-west-2:275044119689:instance/7a962bab-e31d-4563-97b2-90e116e7c501
+
+2. **Has the customer onboarded outbound campaigns?**
+   Not yet - we need the limit increased first to onboard. We will onboard via API once approved.
+
+3. **How many outbound campaign calls will you perform on a daily basis?**
+   Approximately 500-1000 calls per day during the initial phase, scaling to 2000-3000 as we grow.
+
+4. **How many outbound campaign calls will be placed in the busiest hour?**
+   Peak hour: 200-300 calls (approximately 3-5 calls per minute)
+
+5. **How long does a typical outbound call last?**
+   Average call duration: 2-3 minutes
+   - Connected calls: 3-5 minutes
+   - Voicemails/no-answers: 30-60 seconds
+
+6. **Will the customer use outbound campaigns with Amazon Pinpoint?**
+   No, we will use Amazon Connect exclusively for voice campaigns.
+
+7. **Which outbound dialing mode does the customer require?**
+   Progressive dialing primarily, with some preview dialing for high-value leads.
+
+8. **For Predictive, Progressive and Preview campaigns, how many agents will pick up outbound campaign voice calls?**
+   Initially: 5-10 agents
+   Scaling to: 20-30 agents within 3 months
+
+9. **What times of the day do you make your outbound calls?**
+   9:00 AM - 6:00 PM EST (14:00 - 23:00 UTC)
+   Monday through Friday
+   Respecting TCPA compliance hours
+
+10. **What countries are you seeking to call?**
+    United States only (domestic calls within US)
+    Primary focus: Florida (305, 786, 561 area codes)
+
+11. **Do you have your campaign list known ahead of the day or is it dynamic?**
+    Campaign lists are prepared daily in advance (night before)
+    Some dynamic additions during the day for hot leads
+
+12. **Is the call backed by an agent or is it fully automated?**
+    Hybrid approach:
+    - Initial greeting and qualification: AI-powered
+    - Warm transfers to live agents for interested prospects
+    - Fully automated for information delivery and appointment scheduling
+
+13. **Do you perform the same amount of calls each day or do you have daily fluctuations?**
+    Daily fluctuations based on:
+    - Campaign schedules (heavier Tuesday-Thursday)
+    - Lead quality and availability
+    - Typically 20-30% variation day-to-day
+
+14. **Are you using this service to alert someone to a one-off event such as an alarm or notification service?**
+    No, this is for B2B sales outreach and lead generation, not emergency notifications.
+
+15. **Why are current outbound voice call limits not sufficient for business use case?**
+    Current limit is 0, which prevents any outbound campaign functionality. We need at least 10 concurrent calls to:
+    - Run effective progressive dialing campaigns
+    - Maintain agent productivity
+    - Handle multiple simultaneous conversations
+    - Scale our outreach efforts
+
+**Additional Context:**
+- Business Type: B2B SaaS and business services
+- Compliance: Full TCPA compliance, DNC list checking, opt-out management
+- Use Case: Lead qualification, appointment setting, and customer outreach
+- Phone Number: +17864469359 (already claimed and active)
+
+We are ready to begin operations immediately upon approval of this limit increase.
+
+Thank you for your assistance.
+
+Best regards,
+Javier

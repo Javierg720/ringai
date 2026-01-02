@@ -75,8 +75,16 @@ DEEPGRAM_VOICES = {
     "deepgram-Orpheus": "Deepgram: Orpheus (Male) - Smooth & Calm",
 }
 
+# xAI Grok Voice Agent - Realtime Speech-to-Speech
+GROK_VOICE_VOICES = {
+    # Grok Voice uses end-to-end speech-to-speech (bypasses STT + LLM + TTS)
+    "grok-voice-default": "Grok Voice (Default) - Realtime Speech-to-Speech",
+    "grok-voice-fast": "Grok Voice (Fast) - Ultra Low Latency",
+    "grok-voice-premium": "Grok Voice (Premium) - Highest Quality",
+}
+
 # Combined voice options for UI
-ALL_VOICES = {**EDGE_VOICES, **DEEPGRAM_VOICES}
+ALL_VOICES = {**EDGE_VOICES, **DEEPGRAM_VOICES, **GROK_VOICE_VOICES}
 
 # ============================================================================
 # HELPER FUNCTIONS
@@ -372,6 +380,19 @@ with voice_col2:
             if audio:
                 play_audio(audio)
                 st.success(f"Playing: {selected_voice_label}")
+
+# Show info message for Grok Voice
+if selected_voice.startswith("grok-voice-"):
+    st.info("""
+    **Grok Voice Agent** - Powered by xAI Grok LLM
+
+    When selected, this agent uses Grok's advanced AI for responses.
+
+    • **LLM**: Grok-2 or Grok-Beta (depending on voice selected)
+    • **STT**: Deepgram Nova-2 (same as other agents)
+    • **TTS**: Edge TTS (same as other agents)
+    • **Features**: Advanced reasoning capabilities for complex conversations
+    """)
 
 # Main form
 with st.form("agent_form", clear_on_submit=False):

@@ -1,0 +1,33 @@
+Subject: Re: Case #176703329000587 - Amazon Connect Phone Number Limit Increase
+
+Hello Royer,
+
+Thank you for your response. Here are the requested details:
+
+1. Connect Instance ID/ARN:
+   - Instance ID: 7a962bab-e31d-4563-97b2-90e116e7c501
+   - Instance ARN: arn:aws:connect:us-west-2:275044119689:instance/7a962bab-e31d-4563-97b2-90e116e7c501
+
+2. Region: us-west-2 (Oregon)
+
+3. Confirmation: YES, I am requesting "Phone numbers per instance" limit increase
+   - Current limit: 0
+   - Requested limit: 5
+
+Additional Context:
+- The quota already shows as 5 in Service Quotas, but phone number claims are failing with "The allowed limit for claimed phone numbers has been exceeded for your instance"
+- Multiple claim attempts for phone numbers fail despite the quota appearing to be 5
+- Instance alias: my-dialer
+- Instance status: ACTIVE
+- Use case: Legitimate B2B outbound calling for CRM/lead generation
+
+Phone numbers we're trying to claim:
+- +17864469359 (786 area code - Miami)
+- +13053955981 (305 area code - Miami)
+
+Please apply the quota increase to the instance so we can claim phone numbers.
+
+Thank you for your assistance!
+
+Best regards,
+Javier

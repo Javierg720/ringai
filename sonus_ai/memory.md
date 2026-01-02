@@ -1,17 +1,52 @@
 # Sonus AI Project Memory
 
-## Last Updated: 2025-12-21
+## Last Updated: 2025-12-30
 
 ---
 
-## CapClover SEO Project
+## 🚀 QUICK SERVER REFERENCE
+
+| Domain | Server Type | IP | Access | Purpose |
+|--------|------------|-----|---------|----------|
+| **ringai.us** | IONOS Shared Hosting | 74.208.236.185 | SFTP: a2316665@access-5019121259.webspace-host.com | Main website, pitch deck |
+| **api.ringai.us** | IONOS VPS | 74.208.155.38 | SSH: root@74.208.155.38 | Voice bot API backend |
+| **dialer.ringai.us** | AWS EC2 | 3.151.198.109 | SSH: keypair.pem | Dialer app, pitch deck |
+| **sonus-ai.ringai.us** | AWS EC2 | 3.151.198.109 | SSH: keypair.pem | Sonus AI website |
+| **capclover.com** | IONOS Shared | 74.208.236.185 | Same as ringai.us | SEO site |
+
+---
+
+## IONOS Webhosting (Shared Hosting) - MAIN RINGAI.US WEBSITE
 
 ### SFTP Credentials
 - **Host:** access-5019121259.webspace-host.com
 - **User:** a2316665
 - **Password:** 524420jG$$$$
-- **Domain:** capclover.com
-- **Web Root:** /capclover/
+- **Port:** 22
+- **Protocol:** SFTP
+- **IP:** 74.208.236.185
+- **Server Type:** Apache (IONOS Shared Hosting)
+
+### Domains Hosted Here
+- **ringai.us** (main website) - Web Root: `/`
+- **capclover.com** - Web Root: `/capclover/`
+
+### Directory Structure
+```
+/ (root)
+├── index.html (ringai.us homepage)
+├── pitchdeck/ (Ring AI pitch deck - added 2025-12-30)
+│   └── index.html
+├── capclover/ (CapClover SEO site)
+├── logo.png
+├── logo3.png
+└── ringai-logo.png
+```
+
+### Live URLs
+- https://ringai.us - Main website
+- https://ringai.us/pitchdeck - Pitch deck presentation
+- https://capclover.com - SEO site
 
 ### Sitemap Structure (Sitemap Index)
 
@@ -85,6 +120,34 @@ Points to:
 
 ---
 
+## AWS EC2 Server - DIALER & SONUS-AI SUBDOMAINS
+
+### Server Details
+- **Host/IP:** 3.151.198.109
+- **User:** ubuntu
+- **SSH Key:** `/home/ubuntu/Desktop/sonus/sonus_ai/keypair.pem`
+- **Port:** 22
+- **Protocol:** SSH with key
+- **Server Type:** Nginx/Ubuntu
+- **Project Path:** `~/ringai/sonus_ai/`
+
+### Domains Hosted Here
+- **dialer.ringai.us** - Dialer application
+  - Web Root: `/var/www/html`
+  - Pitch deck: https://dialer.ringai.us/pitchdeck
+- **sonus-ai.ringai.us** - Sonus AI website
+  - Web Root: `/home/ubuntu/sonus_ai_site`
+  - Legal page: https://sonus-ai.ringai.us/legal.html
+
+### Services Running
+- Nginx (web server)
+- Asterisk (VoIP/SIP)
+- Docker containers (Edge TTS, etc.)
+- Dialer API (port 8080)
+- Streamlit UI (port 8501)
+
+---
+
 ## VoIP Studio SIP Integration (2025-12-22)
 
 ### Credentials
@@ -113,12 +176,16 @@ Points to:
 - `utils/config.py` - Added VoIP Studio config vars
 - `asterisk/conf/pjsip.conf` - Fixed with unique section names
 - `avr-providers/avr-tts-deepgram/` - Deepgram TTS with volume boost
+- `avr-providers/avr-tts-edge/` - Edge TTS with Ava Multilingual
 
-### TTS Configuration
-- **Provider:** Deepgram
-- **Voice:** aura-luna-en
+### TTS Configuration (Updated 2025-12-28)
+- **Provider:** Edge TTS (Free Microsoft Voices)
+- **Voice:** en-US-AvaNeural (Ava - Natural American English)
 - **Encoding:** linear16 @ 8kHz
-- **Volume Boost:** 1.8x
+- **Rate:** +10%
+- **Pitch:** +0Hz
+- **Container:** avr-tts-edge running on port 6011
+- **Note:** Using regular Ava (not Multilingual) for clean American accent
 
 ### Pending
 - AWS Security Group needs UDP 5060 and 10000-20000 allowed for SIP/RTP
@@ -253,3 +320,98 @@ pytest tests/ -v
 ./scripts/sync_to_aws.sh        # Interactive
 ./scripts/sync_to_aws.sh --dry-run  # Preview only
 ```
+
+---
+
+## IONOS VPS Server - API.RINGAI.US ONLY
+
+### Server Details
+- **Host:** 74.208.155.38
+- **User:** root
+- **Password:** JednxpA7
+- **Port:** 22
+- **Protocol:** SSH
+- **Server Type:** Nginx/Ubuntu
+- **Purpose:** Handles api.ringai.us ONLY (voice bot backend)
+- **Web Root:** /var/www/html
+- **API Port:** 8081
+
+### SSH Access
+```bash
+ssh root@74.208.155.38
+# or with password:
+sshpass -p 'JednxpA7' ssh root@74.208.155.38
+```
+
+### Files Deployed
+- **/pitchdeck/** - Pitch deck presentation (updated 2025-12-30)
+  - File location: /var/www/html/pitchdeck/index.html
+  - Note: This IONOS VPS only serves api.ringai.us
+  - Main ringai.us is on different server (74.208.236.185 - Apache)
+  
+### Pitch Deck Locations (2025-12-30)
+- **Live at:** https://dialer.ringai.us/pitchdeck ✅
+- **AWS Server:** 3.151.198.109 - /var/www/html/pitchdeck.html
+- **IONOS VPS:** 74.208.155.38 - /var/www/html/pitchdeck/index.html (not accessible via ringai.us)
+- **Main ringai.us:** Hosted at 74.208.236.185 (no access credentials available)
+
+### Restart Voice Bot Command
+```bash
+sshpass -p 'JednxpA7' ssh root@74.208.155.38 "fuser -k 8081/tcp; cd /opt/sonus && nohup /opt/sonus/venv/bin/python /opt/sonus/server.py > /tmp/sonus.log 2>&1 &"
+```
+
+---
+
+## Session Log: 2025-12-28 - Voice Update to Ava Multilingual
+
+### Voice Configuration Changed
+- **Previous:** Deepgram TTS with aura-luna-en voice
+- **New:** Microsoft Edge TTS with en-US-AvaMultilingualNeural voice
+- **Reason:** Ava Multilingual provides better natural speech synthesis
+- **Cost:** FREE (Edge TTS is free vs Deepgram's paid model)
+
+### Technical Details
+- **Container:** avr-tts-edge
+- **Port:** 6011
+- **Docker Image:** avr-tts-edge:latest
+- **Environment Variables:**
+  - VOICE=en-US-AvaMultilingualNeural
+  - RATE=+10%
+  - PITCH=+0Hz
+  - PORT=6011
+
+### Commands to Manage
+```bash
+# Check status
+docker ps | grep avr-tts-edge
+
+# View logs
+docker logs avr-tts-edge
+
+# Test endpoint
+curl http://localhost:6011/health
+
+# Restart if needed
+docker restart avr-tts-edge
+```
+
+### Integration Points
+- AVR bots (ports 9092-9111) use this TTS service
+- Default voice in `core/avr_config_store.py`
+- Agent voice selection in `pages/7_Agents.py`
+- Server default in `api/server.py`
+- RingAI server in `ringai_server.py`
+
+### AWS Server Status
+- Edge TTS running on port 5050 (travisvn/openai-edge-tts)
+- Cleaned up 938MB disk space (was 100% full, now 94%)
+- Voice configuration will be applied when creating agents through UI
+- RingAI.us is operational with the updated configuration
+
+### Important Fix (2025-12-28)
+- **Issue:** Edge TTS v7.2.3 had compatibility issues with voices
+- **Solution:** Upgraded to edge-tts v7.2.7 which fixed the voice support
+- **Voice Choice:** Switched from AvaMultilingualNeural to AvaNeural
+  - AvaMultilingualNeural: Has accent when speaking English (optimized for language switching)
+  - AvaNeural: Clean, natural American English accent (better for English-only calls)
+- **Verified:** Regular Ava voice sounds natural without accent

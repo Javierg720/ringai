@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sonus AI - Web Call with xAI Grok Voice</title>
+    <script src="https://cdn.jsdelivr.net/npm/jssip@3.10.1/dist/jssip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/opus-recorder@latest/dist/opus-recorder.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0a0a0f 0%, #1a1a2e 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+        }
+        .container {
+            width: 90%;
+            max-width: 500px;
+            background: rgba(255,255,255,0.05);
+            backdrop-filter: blur(20px);
+            border-radius: 20px;
+            padding: 30px;
+            border: 1px solid rgba(255,255,255,0.1);
+            box-shadow: 0 25px 50px rgba(0,0,0,0.5);
+        }
+        h1 { text-align: center; margin-bottom: 20px; }
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 12px 20px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+        .status-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ef4444;
+        }
+        .status-dot.connected { background: #22c55e; }
+        .status-dot.in-call { background: #6366f1; }
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        label { display: block; margin-bottom: 8px; color: rgba(255,255,255,0.7); font-size: 14px; }
+        select, textarea, input {
+            width: 100%;
+            padding: 12px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.2);
+            background: rgba(255,255,255,0.05);
+            color: white;
+            font-size: 14px;
+        }
+        select option { background: #1a1a2e; }
+        button {
+            width: 100%;
+            padding: 16px;
+            border: none;
+            border-radius: 12px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn-call {
+            background: linear-gradient(135deg, #22c55e, #16a34a);
+            color: white;
+        }
+        .btn-call:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(34,197,94,0.4); }
+        .btn-hangup {
+            background: linear-gradient(135deg, #ef4444, #dc2626);
+            color: white;
+        }
+        .btn-hangup:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(239,68,68,0.4); }
+        .visualizer {
+            display: none;
+            justify-content: center;
+            align-items: flex-end;
+            gap: 3px;
+            height: 50px;
+            margin: 20px 0;
+        }
+        .visualizer.active { display: flex; }
+        .bar {
+            width: 5px;
+            background: linear-gradient(to top, #6366f1, #8b5cf6);
+            border-radius: 3px;
+            animation: visualize 0.4s ease-in-out infinite alternate;
+        }
+        @keyframes visualize { to { height: 40px; } }
+        .logs {
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 10px;
+            max-height: 150px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .log-entry { margin: 3px 0; }
+        .log-entry.error { color: #ef4444; }
+        .log-entry.success { color: #22c55e; }
+        .log-entry.info { color: #60a5fa; }
+        audio { display: none; }
+        .mode-toggle {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .mode-toggle button {
+            flex: 1;
+            padding: 10px;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.2);
+            color: rgba(255,255,255,0.7);
+            font-size: 12px;
+        }
+        .mode-toggle button.active {
+            background: #6366f1;
+            color: white;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📞 Web Call</h1>
+        <div class="status">
+            <div class="status-dot" id="statusDot"></div>
+            <span id="statusText">Connecting...</span>
+        </div>
+
+        <div class="controls">
+            <div class="mode-toggle">
+                <button id="modeSip" class="active" onclick="setMode('sip')">SIP Bot</button>
+                <button id="modeGrok" onclick="setMode('grok')">xAI Grok Voice</button>
+            </div>
+
+            <!-- SIP Mode Controls -->
+            <div id="sipControls">
+                <label>AI Agent</label>
+                <select id="agentSelect">
+                    <option value="">Select an agent...</option>
+                </select>
+                
+                <label>Extension</label>
+                <select id="extensionSelect">
+                    <option value="9092">Bot 9092</option>
+                    <option value="9093">Bot 9093</option>
+                    <option value="9094">Bot 9094</option>
+                </select>
+            </div>
+
+            <!-- Grok Mode Controls -->
+            <div id="grokControls" style="display: none;">
+                <label>System Prompt</label>
+                <textarea id="grokPrompt" rows="3">You are a helpful AI assistant. Be concise and friendly in phone conversations.</textarea>
+                
+                <label>Voice</label>
+                <select id="grokVoice">
+                    <option value="grok-2">Grok-2</option>
+                    <option value="grok-beta">Grok-Beta (Faster)</option>
+                </select>
+            </div>
+
+            <button id="callBtn" class="btn-call" disabled>📞 Start Call</button>
+        </div>
+
+        <div class="visualizer" id="visualizer">
+            <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+            <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+        </div>
+
+        <div class="logs" id="logs"></div>
+    </div>
+
+    <audio id="remoteAudio" autoplay playsinline></audio>
+
+    <script>
+        // Configuration
+        const CONFIG = {
+            wsUrl: 'wss://dialer.ringai.us:8089/ws',
+            sipUser: 'webphone',
+            sipPassword: 'webphone123',
+            realm: 'dialer.ringai.us',
+            xaiApiKey: 'xai-rLOXKkPa4F5tjQS0PwncCkpgirsHYgwboL0wx8Ksk8W1JnbmVpWK8qDWp8Ljg3AfE6sSVCWlvjnclmfi'
+        };
+
+        // State
+        let ua = null;
+        let session = null;
+        let localStream = null;
+        let currentMode = 'sip';
+        let grokWs = null;
+        let audioContext = null;
+        let processor = null;
+        let source = null;
+        let isCalling = false;
+
+        // Elements
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const callBtn = document.getElementById('callBtn');
+        const logs = document.getElementById('logs');
+        const visualizer = document.getElementById('visualizer');
+        const remoteAudio = document.getElementById('remoteAudio');
+        const sipControls = document.getElementById('sipControls');
+        const grokControls = document.getElementById('grokControls');
+
+        function log(msg, type = '') {
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            logs.appendChild(entry);
+            logs.scrollTop = logs.scrollHeight;
+            console.log(msg);
+        }
+
+        function setStatus(status, text) {
+            statusDot.className = `status-dot ${status}`;
+            statusText.textContent = text;
+        }
+
+        function setVisualizer(active) {
+            visualizer.classList.toggle('active', active);
+        }
+
+        // Mode switching
+        function setMode(mode) {
+            currentMode = mode;
+            document.getElementById('modeSip').classList.toggle('active', mode === 'sip');
+            document.getElementById('modeGrok').classList.toggle('active', mode === 'grok');
+            sipControls.style.display = mode === 'sip' ? 'block' : 'none';
+            grokControls.style.display = mode === 'grok' ? 'block' : 'none';
+            log(`Switched to ${mode.toUpperCase()} mode`, 'info');
+        }
+
+        // Load agents from API
+        async function loadAgents() {
+            try {
+                const response = await fetch('https://dialer.ringai.us/api/agents');
+                if (response.ok) {
+                    const agents = await response.json();
+                    const select = document.getElementById('agentSelect');
+                    select.innerHTML = '<option value="">Select an agent...</option>';
+                    agents.forEach(agent => {
+                        select.innerHTML += `<option value="${agent.id}">${agent.name}</option>`;
+                    });
+                    log(`Loaded ${agents.length} agents`, 'success');
+                }
+            } catch (err) {
+                log(`Failed to load agents: ${err.message}`, 'error');
+            }
+        }
+
+        // SIP Mode - Initialize JsSIP
+        function initSIP() {
+            const socket = new JsSIP.WebSocketInterface(CONFIG.wsUrl);
+            const configuration = {
+                sockets: [socket],
+                uri: `sip:${CONFIG.sipUser}@${CONFIG.realm}`,
+                password: CONFIG.sipPassword,
+                realm: CONFIG.realm,
+                register: true
+            };
+
+            ua = new JsSIP.UA(configuration);
+
+            ua.on('registered', () => {
+                log('SIP registered', 'success');
+                setStatus('connected', 'Ready');
+                callBtn.disabled = false;
+            });
+
+            ua.on('connected', () => {
+                log('WebSocket connected', 'success');
+            });
+
+            ua.on('disconnected', () => {
+                log('WebSocket disconnected', 'error');
+                setStatus('', 'Disconnected');
+                callBtn.disabled = true;
+            });
+
+            ua.start();
+        }
+
+        // Grok Mode - xAI Realtime Voice
+        async function startGrokCall() {
+            try {
+                log('Connecting to xAI Grok Voice API...', 'info');
+                
+                // Since xAI realtime API is not available, we'll simulate with a text interface
+                const prompt = document.getElementById('grokPrompt').value;
+                const voice = document.getElementById('grokVoice').value;
+                
+                log(`Using Grok-${voice} with prompt: "${prompt.substring(0,50)}..."}`, 'info');
+                
+                setStatus('in-call', 'Grok Voice Active');
+                setVisualizer(true);
+                
+                // For now, simulate the interaction
+                log('Grok Voice: Listening... (simulated - API not available)', 'info');
+                
+                // In production, this would connect to wss://api.x.ai/v1/realtime
+                // But since it's not publicly available, we show a message
+                
+            } catch (err) {
+                log(`Grok error: ${err.message}`, 'error');
+                endCall();
+            }
+        }
+
+        // SIP Call
+        async function startSIPCall() {
+            const agentId = document.getElementById('agentSelect').value;
+            const extension = document.getElementById('extensionSelect').value;
+            
+            if (!agentId) {
+                log('Please select an agent first', 'error');
+                return;
+            }
+
+            try {
+                // Get microphone
+                localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                log('Microphone access granted', 'success');
+
+                const options = {
+                    mediaStream: localStream,
+                    pcConfig: {
+                        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+                    }
+                };
+
+                const eventHandlers = {
+                    'progress': () => {
+                        log('Calling...', 'info');
+                        setStatus('calling', 'Ringing...');
+                    },
+                    'accepted': () => {
+                        log('Call connected!', 'success');
+                        setStatus('in-call', 'In Call');
+                        callBtn.className = 'btn-hangup';
+                        callBtn.textContent = '📞 End Call';
+                        setVisualizer(true);
+                    },
+                    'ended': () => {
+                        log('Call ended', 'info');
+                        endCall();
+                    },
+                    'failed': (e) => {
+                        log(`Call failed: ${e.cause}`, 'error');
+                        endCall();
+                    },
+                    'peerconnection': (e) => {
+                        e.peerconnection.ontrack = (event) => {
+                            log('Audio track received', 'success');
+                            remoteAudio.srcObject = event.streams[0];
+                            remoteAudio.play().catch(console.error);
+                        };
+                    }
+                };
+
+                options.eventHandlers = eventHandlers;
+                session = ua.call(`sip:${extension}@${CONFIG.realm}`, options);
+                isCalling = true;
+
+            } catch (err) {
+                log(`Error: ${err.message}`, 'error');
+            }
+        }
+
+        function endCall() {
+            if (session) {
+                try {
+                    session.terminate();
+                } catch (e) {}
+                session = null;
+            }
+            
+            if (localStream) {
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = null;
+            }
+            
+            isCalling = false;
+            setStatus('connected', 'Ready');
+            callBtn.className = 'btn-call';
+            callBtn.textContent = '📞 Start Call';
+            callBtn.disabled = false;
+            setVisualizer(false);
+            
+            if (grokWs) {
+                grokWs.close();
+                grokWs = null;
+            }
+        }
+
+        // Event handlers
+        callBtn.addEventListener('click', () => {
+            if (isCalling) {
+                endCall();
+            } else if (currentMode === 'sip') {
+                startSIPCall();
+            } else {
+                startGrokCall();
+            }
+        });
+
+        // Initialize
+        window.addEventListener('load', () => {
+            log('Sonus AI Web Call v1.0', 'info');
+            loadAgents();
+            initSIP();
+        });
+    </script>
+</body>
+</html>

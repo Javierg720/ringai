@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sonus AI - xAI Grok Voice Call</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0a0a0f 0%, #1a1a2e 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+        }
+        .container {
+            width: 90%;
+            max-width: 450px;
+            background: rgba(255,255,255,0.05);
+            backdrop-filter: blur(20px);
+            border-radius: 20px;
+            padding: 30px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        h1 { text-align: center; margin-bottom: 10px; }
+        .subtitle { text-align: center; color: rgba(255,255,255,0.6); margin-bottom: 25px; font-size: 14px; }
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 12px 20px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+        .status-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ef4444;
+        }
+        .status-dot.connected { background: #22c55e; }
+        .status-dot.calling { background: #f59e0b; animation: pulse 1s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+        button {
+            width: 100%;
+            padding: 18px;
+            border: none;
+            border-radius: 12px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn-call {
+            background: linear-gradient(135deg, #22c55e, #16a34a);
+            color: white;
+        }
+        .btn-call:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(34,197,94,0.4); }
+        .btn-call:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+        .btn-hangup {
+            background: linear-gradient(135deg, #ef4444, #dc2626);
+            color: white;
+        }
+        .transcript {
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(0,0,0,0.3);
+            border-radius: 10px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .transcript-line {
+            margin: 8px 0;
+            padding: 8px 12px;
+            border-radius: 8px;
+        }
+        .transcript-line.user { background: rgba(34,197,94,0.2); text-align: right; }
+        .transcript-line.bot { background: rgba(99,102,241,0.2); }
+        .transcript-line .speaker { font-weight: 600; font-size: 12px; opacity: 0.7; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📞 xAI Grok Voice</h1>
+        <p class="subtitle">Speech-to-Speech AI Assistant</p>
+        
+        <div class="status">
+            <div class="status-dot" id="statusDot"></div>
+            <span id="statusText">Connecting...</span>
+        </div>
+
+        <button id="callBtn" class="btn-call" disabled>📞 Call Grok</button>
+
+        <div class="transcript" id="transcript"></div>
+    </div>
+
+    <audio id="audioPlayer" autoplay></audio>
+
+    <script>
+        const WS_URL = 'ws://34.213.80.10:8765';
+        let ws = null;
+        let isConnected = false;
+        let isInCall = false;
+        let mediaRecorder = null;
+        let audioContext = null;
+
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const callBtn = document.getElementById('callBtn');
+        const transcript = document.getElementById('transcript');
+        const audioPlayer = document.getElementById('audioPlayer');
+
+        function log(msg, type = 'info') {
+            const line = document.createElement('div');
+            line.className = `transcript-line ${type}`;
+            line.innerHTML = `<span class="speaker">${type === 'user' ? 'You' : 'Grok'}</span><br>${msg}`;
+            transcript.appendChild(line);
+            transcript.scrollTop = transcript.scrollHeight;
+        }
+
+        function setStatus(status, text) {
+            statusDot.className = `status-dot ${status}`;
+            statusText.textContent = text;
+        }
+
+        function connect() {
+            ws = new WebSocket(WS_URL);
+            
+            ws.onopen = () => {
+                isConnected = true;
+                setStatus('connected', 'Ready to call');
+                callBtn.disabled = false;
+                log('Connected to Grok Voice server', 'info');
+            };
+
+            ws.onclose = () => {
+                isConnected = false;
+                setStatus('', 'Disconnected');
+                callBtn.disabled = true;
+                callBtn.textContent = '📞 Call Grok';
+                callBtn.className = 'btn-call';
+                isInCall = false;
+            };
+
+            ws.onerror = (err) => {
+                console.error('WebSocket error:', err);
+                setStatus('', 'Connection error');
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                
+                if (data.type === 'status') {
+                    log(data.message, 'info');
+                } else if (data.type === 'transcript') {
+                    if (data.speaker === 'user') {
+                        log(data.text, 'user');
+                    } else {
+                        log(data.text, 'bot');
+                    }
+                } else if (data.type === 'audio') {
+                    // Play audio response
+                    const audioData = atob(data.data);
+                    const arrayBuffer = new ArrayBuffer(audioData.length);
+                    const view = new Uint8Array(arrayBuffer);
+                    for (let i = 0; i < audioData.length; i++) {
+                        view[i] = audioData.charCodeAt(i);
+                    }
+                    const blob = new Blob([arrayBuffer], { type: 'audio/mp3' });
+                    audioPlayer.src = URL.createObjectURL(blob);
+                    audioPlayer.play().catch(console.error);
+                }
+            };
+        }
+
+        async function startCall() {
+            try {
+                // Get microphone access
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                
+                // Send start message
+                ws.send(JSON.stringify({ type: 'start' }));
+                
+                setStatus('calling', 'Listening...');
+                callBtn.textContent = '📞 End Call';
+                callBtn.className = 'btn-hangup';
+                isInCall = true;
+
+                // Set up speech recognition for transcript
+                if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+                    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                    const recognition = new SpeechRecognition();
+                    recognition.continuous = true;
+                    recognition.interimResults = true;
+
+                    recognition.onresult = (event) => {
+                        const result = event.results[event.results.length - 1];
+                        if (result.isFinal) {
+                            const transcript = result[0].transcript;
+                            ws.send(JSON.stringify({ type: 'text', text: transcript }));
+                        }
+                    };
+
+                    recognition.start();
+                    
+                    // Store recognition to stop later
+                    window.currentRecognition = recognition;
+                }
+
+            } catch (err) {
+                log('Error: ' + err.message, 'info');
+                endCall();
+            }
+        }
+
+        function endCall() {
+            if (window.currentRecognition) {
+                window.currentRecognition.stop();
+                window.currentRecognition = null;
+            }
+            
+            ws.send(JSON.stringify({ type: 'stop' }));
+            setStatus('connected', 'Ready to call');
+            callBtn.textContent = '📞 Call Grok';
+            callBtn.className = 'btn-call';
+            isInCall = false;
+        }
+
+        callBtn.addEventListener('click', () => {
+            if (isInCall) {
+                endCall();
+            } else {
+                startCall();
+            }
+        });
+
+        // Auto-connect on load
+        connect();
+    </script>
+</body>
+</html>

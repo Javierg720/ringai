@@ -1,0 +1,14 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "f6a6c5e7-4f8e-4e3d-9b2a-8c1d5e7f6a3b",
+  "Metadata": {
+    "EntryAction": "f6a6c5e7-4f8e-4e3d-9b2a-8c1d5e7f6a3b"
+  },
+  "Actions": [
+    {
+      "Id": "f6a6c5e7-4f8e-4e3d-9b2a-8c1d5e7f6a3b",
+      "Type": "Disconnect",
+      "Parameters": {}
+    }
+  ]
+}

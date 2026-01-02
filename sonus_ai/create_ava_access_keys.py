@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""
+Guide to create AWS Access Keys for the connectcredentials user
+"""
+
+import webbrowser
+import time
+
+print("🔑 Creating AWS Access Keys for Amazon Connect")
+print("=" * 60)
+print()
+print("I'll guide you through creating programmatic access keys.")
+print()
+print("Your AWS Console credentials:")
+print("  URL: https://275044119689.signin.aws.amazon.com/console")
+print("  Username: connectcredentials")
+print("  Password: 524420jG$$")
+print()
+
+# Try to open browser
+try:
+    print("Opening AWS Console in your browser...")
+    webbrowser.open("https://275044119689.signin.aws.amazon.com/console")
+    time.sleep(2)
+except:
+    print("Please open this URL manually:")
+    print("https://275044119689.signin.aws.amazon.com/console")
+
+print()
+print("📋 Steps to Create Access Keys:")
+print("-" * 40)
+print()
+print("1. Login with:")
+print("   Username: connectcredentials")
+print("   Password: 524420jG$$")
+print()
+print("2. After login, go to IAM:")
+print("   https://console.aws.amazon.com/iam/")
+print()
+print("3. Click 'Users' in left sidebar")
+print()
+print("4. Click on 'connectcredentials' user")
+print()
+print("5. Go to 'Security credentials' tab")
+print()
+print("6. Under 'Access keys', click 'Create access key'")
+print()
+print("7. Select: 'Application running outside AWS'")
+print()
+print("8. Click 'Next'")
+print()
+print("9. Description (optional): 'Sonus AI Connect Integration'")
+print()
+print("10. Click 'Create access key'")
+print()
+print("11. IMPORTANT: Copy both values:")
+print("    - Access key ID (starts with AKIA)")
+print("    - Secret access key (40 characters)")
+print()
+print("12. Download the .csv file as backup")
+print()
+print("=" * 60)
+print()
+input("Press Enter when you have your access keys...")
+print()
+print("Now let's configure them:")
+print()
+print("Run: python configure_aws.py")
+print("And paste your new access keys when prompted.")
+print()
+print("Or manually add them to .aws_credentials_secure:")
+print("  AWS_ACCESS_KEY_ID=your_key_here")
+print("  AWS_SECRET_ACCESS_KEY=your_secret_here")

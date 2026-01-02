@@ -1,0 +1,23 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": 15,
+      "y": 15
+    },
+    "snapToGrid": false,
+    "name": "Sonus AI Outbound",
+    "description": "Simple outbound flow for Sonus AI",
+    "type": "contactFlow",
+    "status": "published"
+  },
+  "Actions": [
+    {
+      "Identifier": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "Type": "DisconnectParticipant",
+      "Parameters": {},
+      "Transitions": {}
+    }
+  ]
+}

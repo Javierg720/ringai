@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sonus AI - Test Phone</title>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jssip/3.10.0/jssip.min.js"></script>
+    <script src="/static/jssip.min.js"></script>
     <style>
         * {
             margin: 0;
@@ -453,18 +453,43 @@
         </div>
 
         <div class="bot-selector" id="botSelector">
-            <label>Select Bot Extension</label>
+            <label>Voice</label>
+            <select id="voiceSelect">
+                <optgroup label="American English - Female">
+                    <option value="aura-asteria-en" selected>Asteria (American Female)</option>
+                    <option value="aura-luna-en">Luna (American Female)</option>
+                    <option value="aura-stella-en">Stella (American Female)</option>
+                </optgroup>
+                <optgroup label="American English - Male">
+                    <option value="aura-orion-en">Orion (American Male)</option>
+                    <option value="aura-arcas-en">Arcas (American Male)</option>
+                    <option value="aura-perseus-en">Perseus (American Male)</option>
+                    <option value="aura-angus-en">Angus (American Male)</option>
+                    <option value="aura-orpheus-en">Orpheus (American Male)</option>
+                    <option value="aura-helios-en">Helios (American Male)</option>
+                    <option value="aura-zeus-en">Zeus (American Male)</option>
+                </optgroup>
+                <optgroup label="British English">
+                    <option value="aura-athena-en">Athena (British Female)</option>
+                    <option value="aura-hera-en">Hera (British Female)</option>
+                </optgroup>
+                <optgroup label="Irish English">
+                    <option value="aura-orion-en">Orion (Irish Male)</option>
+                </optgroup>
+            </select>
+            
+            <label style="margin-top: 15px;">System Prompt</label>
+            <textarea id="systemPrompt" rows="3" style="width: 100%; padding: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; color: white; font-size: 13px; resize: vertical; font-family: inherit;">You are Ava, a friendly AI voice assistant from Sonus AI. Keep responses brief and conversational since this is a phone call.</textarea>
+            
+            <label style="margin-top: 15px;">Bot Extension</label>
             <select id="botExtension">
                 <option value="9092">Bot 9092 (Primary)</option>
                 <option value="9093">Bot 9093</option>
-                <option value="9094">Bot 9094</option>
-                <option value="9095">Bot 9095</option>
-                <option value="9096">Bot 9096</option>
-                <option value="9097">Bot 9097</option>
-                <option value="9098">Bot 9098</option>
-                <option value="9099">Bot 9099</option>
-                <option value="9100">Bot 9100</option>
             </select>
+            
+            <button id="applyBtn" style="margin-top: 15px; width: 100%; padding: 12px; background: rgba(99, 102, 241, 0.3); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: 12px; color: white; font-size: 14px; cursor: pointer; transition: all 0.3s ease;" onmouseover="this.style.background='rgba(99, 102, 241, 0.5)'" onmouseout="this.style.background='rgba(99, 102, 241, 0.3)'">
+                Apply Settings
+            </button>
         </div>
 
         <button class="call-btn call" id="callBtn" disabled>
@@ -476,17 +501,30 @@
 
         <div class="logs" id="logs"></div>
 
-        <audio id="remoteAudio" autoplay></audio>
+        <audio id="remoteAudio" autoplay playsinline></audio>
+        
+        <!-- Audio debug panel -->
+        <div id="audioDebug" style="margin-top: 15px; padding: 10px; background: rgba(0,100,0,0.2); border-radius: 8px; display: none;">
+            <div style="color: #22c55e; font-size: 11px; font-weight: bold; margin-bottom: 5px;">Audio Debug</div>
+            <div id="audioStatus" style="color: rgba(255,255,255,0.7); font-size: 11px;"></div>
+            <button id="forcePlayBtn" style="margin-top: 8px; padding: 6px 12px; background: #22c55e; border: none; border-radius: 6px; color: white; cursor: pointer; font-size: 11px;">
+                Force Play Audio
+            </button>
+        </div>
     </div>
 
     <script>
-        // Configuration
+        // Configuration - auto-detect server based on current host
+        const isSecure = window.location.protocol === 'https:';
+        const currentHost = window.location.hostname;
         const CONFIG = {
-            server: '3.151.198.109',
+            server: currentHost === 'localhost' || currentHost === '127.0.0.1' ? '3.151.198.109' : currentHost,
             wsPort: 8089,
             sipUser: 'webphone',
             sipPassword: 'webphone123',
-            realm: '3.151.198.109'
+            realm: '3.151.198.109',
+            // Use proxied /ws path when on HTTPS domain, direct port when on IP
+            wsUrl: isSecure ? `wss://${currentHost}/ws` : `wss://3.151.198.109:8089/ws`
         };
 
         // Elements
@@ -495,15 +533,22 @@
         const callBtn = document.getElementById('callBtn');
         const botSelector = document.getElementById('botSelector');
         const botExtension = document.getElementById('botExtension');
+        const voiceSelect = document.getElementById('voiceSelect');
+        const systemPrompt = document.getElementById('systemPrompt');
         const callTimer = document.getElementById('callTimer');
         const timerDisplay = document.getElementById('timerDisplay');
         const connectedBot = document.getElementById('connectedBot');
         const visualizer = document.getElementById('visualizer');
         const logs = document.getElementById('logs');
         const remoteAudio = document.getElementById('remoteAudio');
+        const audioDebug = document.getElementById('audioDebug');
+        const audioStatus = document.getElementById('audioStatus');
+        const forcePlayBtn = document.getElementById('forcePlayBtn');
 
         let ua = null;
+        let remoteStream = null;
         let currentSession = null;
+        let localStream = null;
         let timerInterval = null;
         let callSeconds = 0;
 
@@ -546,12 +591,129 @@
             timerDisplay.textContent = `${mins}:${secs}`;
         }
 
+        // Audio playback with retry
+        async function playAudioWithRetry() {
+            for (let i = 0; i < 3; i++) {
+                try {
+                    remoteAudio.muted = false;
+                    remoteAudio.volume = 1.0;
+                    await remoteAudio.play();
+                    log(`Audio playback started (attempt ${i + 1})`, 'success');
+                    updateAudioDebug();
+                    return;
+                } catch (err) {
+                    log(`Audio play attempt ${i + 1} failed: ${err.message}`, 'error');
+                    if (err.name === 'NotAllowedError') {
+                        log('Click "Force Play Audio" button to enable sound', 'error');
+                        break;
+                    }
+                    await new Promise(r => setTimeout(r, 500));
+                }
+            }
+            updateAudioDebug();
+        }
+        
+        // Update audio debug display
+        function updateAudioDebug() {
+            if (!audioStatus) return;
+            
+            const audio = remoteAudio;
+            const stream = remoteStream;
+            
+            let info = [];
+            info.push(`srcObject: ${audio.srcObject ? 'set' : 'null'}`);
+            info.push(`paused: ${audio.paused}`);
+            info.push(`muted: ${audio.muted}`);
+            info.push(`volume: ${audio.volume}`);
+            info.push(`readyState: ${audio.readyState}`);
+            
+            if (stream) {
+                info.push(`stream active: ${stream.active}`);
+                const tracks = stream.getAudioTracks();
+                info.push(`audio tracks: ${tracks.length}`);
+                if (tracks[0]) {
+                    info.push(`track enabled: ${tracks[0].enabled}`);
+                    info.push(`track muted: ${tracks[0].muted}`);
+                    info.push(`track readyState: ${tracks[0].readyState}`);
+                }
+            }
+            
+            audioStatus.innerHTML = info.join('<br>');
+        }
+        
+        // Monitor audio levels using Web Audio API
+        let audioMonitorContext = null;
+        
+        function monitorAudioLevels(stream) {
+            try {
+                // Create or resume audio context
+                if (!audioMonitorContext || audioMonitorContext.state === 'closed') {
+                    audioMonitorContext = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                
+                // Resume if suspended (browser autoplay policy)
+                if (audioMonitorContext.state === 'suspended') {
+                    audioMonitorContext.resume().then(() => {
+                        log('AudioContext resumed', 'success');
+                    });
+                }
+                
+                const source = audioMonitorContext.createMediaStreamSource(stream);
+                const analyser = audioMonitorContext.createAnalyser();
+                analyser.fftSize = 256;
+                
+                // Connect source to analyser only (not to destination - that would cause echo)
+                source.connect(analyser);
+                
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                
+                let silentFrames = 0;
+                let hasLoggedAudio = false;
+                const checkInterval = setInterval(() => {
+                    if (!currentSession) {
+                        clearInterval(checkInterval);
+                        return;
+                    }
+                    
+                    analyser.getByteFrequencyData(dataArray);
+                    const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+                    
+                    if (avg > 2) {
+                        if (!hasLoggedAudio) {
+                            log(`Receiving audio! Level: ${avg.toFixed(1)}`, 'success');
+                            hasLoggedAudio = true;
+                        }
+                        silentFrames = 0;
+                    } else {
+                        silentFrames++;
+                        if (silentFrames === 10) {
+                            log('Warning: No audio in stream for 5 seconds', 'error');
+                            hasLoggedAudio = false;  // Reset to log again when audio returns
+                        }
+                    }
+                }, 500);
+            } catch (err) {
+                log(`Audio monitoring error: ${err.message}`, 'error');
+            }
+        }
+        
+        // Setup audio output - use HTML audio element only (no Web Audio to avoid echo)
+        function setupAudioOutput(stream) {
+            // Use audio element only (standard approach)
+            remoteAudio.srcObject = stream;
+            remoteAudio.volume = 1.0;
+            remoteAudio.muted = false;
+            
+            log('Audio element connected to stream', 'info');
+        }
+
         // Initialize JsSIP
         function initPhone() {
             log('Initializing WebPhone...', 'info');
             setStatus('connecting', 'Connecting...');
 
-            const socket = new JsSIP.WebSocketInterface(`wss://${CONFIG.server}:${CONFIG.wsPort}/ws`);
+            const socket = new JsSIP.WebSocketInterface(CONFIG.wsUrl);
+            log(`Connecting to: ${CONFIG.wsUrl}`, 'info');
             
             const configuration = {
                 sockets: [socket],
@@ -598,13 +760,44 @@
         }
 
         // Make call
-        function makeCall() {
+        async function makeCall() {
             const extension = botExtension.value;
+            const voice = voiceSelect.value;
+            const prompt = systemPrompt.value;
+            
             log(`Calling bot ${extension}...`, 'info');
+            setStatus('calling', `Applying settings...`);
+            
+            // Apply settings to bot before calling
+            log('Applying voice and prompt settings...', 'info');
+            await applyBotSettings();
+            
+            // Small delay for containers to restart
+            await new Promise(r => setTimeout(r, 2000));
+            
             setStatus('calling', `Calling ${extension}...`);
 
+            // Check if mediaDevices is available
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                log('ERROR: getUserMedia not available. Make sure you are using HTTPS.', 'error');
+                log(`Protocol: ${window.location.protocol}, Host: ${window.location.host}`, 'error');
+                setStatus('', 'Microphone not available');
+                return;
+            }
+
+            // Request microphone permission first
+            try {
+                log('Requesting microphone access...', 'info');
+                localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                log('Microphone access granted', 'success');
+            } catch (err) {
+                log(`Microphone error: ${err.message}`, 'error');
+                setStatus('', 'Microphone access denied');
+                return;
+            }
+
             const options = {
-                mediaConstraints: { audio: true, video: false },
+                mediaStream: localStream,
                 pcConfig: {
                     iceServers: [
                         { urls: 'stun:stun.l.google.com:19302' }
@@ -612,55 +805,122 @@
                 }
             };
 
-            currentSession = ua.call(`sip:${extension}@${CONFIG.server}`, options);
+            const eventHandlers = {
+                'peerconnection': (e) => {
+                    log('PeerConnection created', 'info');
+                    const pc = e.peerconnection;
+                    
+                    // Show audio debug panel
+                    audioDebug.style.display = 'block';
+                    
+                    pc.ontrack = (event) => {
+                        log(`Remote track received: ${event.track.kind}, enabled: ${event.track.enabled}, muted: ${event.track.muted}`, 'success');
+                        
+                        // Store the stream
+                        remoteStream = event.streams[0];
+                        
+                        // Log stream details
+                        log(`Stream tracks: ${remoteStream.getTracks().length}, active: ${remoteStream.active}`, 'info');
+                        
+                        // Ensure track is enabled
+                        event.track.enabled = true;
+                        
+                        // Log all tracks in stream
+                        remoteStream.getTracks().forEach((track, i) => {
+                            log(`Track ${i}: ${track.kind}, enabled=${track.enabled}, muted=${track.muted}, readyState=${track.readyState}`, 'info');
+                        });
+                        
+                        // Set up audio output (both HTML element and Web Audio API)
+                        setupAudioOutput(remoteStream);
+                        
+                        // Update debug info
+                        updateAudioDebug();
+                        
+                        // Track audio levels
+                        monitorAudioLevels(remoteStream);
+                        
+                        // Try to play with user gesture workaround
+                        playAudioWithRetry();
+                    };
+                    
+                    // Also listen for addstream (older API, fallback)
+                    pc.onaddstream = (event) => {
+                        log('onaddstream fired (legacy)', 'info');
+                        if (!remoteAudio.srcObject) {
+                            remoteStream = event.stream;
+                            remoteAudio.srcObject = event.stream;
+                            playAudioWithRetry();
+                        }
+                    };
+                    
+                    pc.oniceconnectionstatechange = () => {
+                        log(`ICE state: ${pc.iceConnectionState}`, 'info');
+                        updateAudioDebug();
+                    };
+                    
+                    pc.onconnectionstatechange = () => {
+                        log(`Connection state: ${pc.connectionState}`, 'info');
+                        updateAudioDebug();
+                    };
+                    
+                    // Log ICE candidates
+                    pc.onicecandidate = (event) => {
+                        if (event.candidate) {
+                            log(`ICE candidate: ${event.candidate.candidate.substring(0, 50)}...`, 'info');
+                        }
+                    };
+                },
+                'progress': () => {
+                    log('Call in progress...', 'info');
+                    setStatus('calling', 'Ringing...');
+                },
+                'accepted': () => {
+                    log('Call connected!', 'success');
+                    setStatus('connected', 'In Call');
+                    
+                    // Update UI
+                    callBtn.className = 'call-btn hangup';
+                    callBtn.innerHTML = `
+                        <svg viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 01-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.27 11.27 0 00-2.67-1.85.996.996 0 01-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/>
+                        </svg>
+                        End Call
+                    `;
+                    botSelector.style.display = 'none';
+                    callTimer.classList.add('active');
+                    visualizer.classList.add('active');
+                    connectedBot.textContent = extension;
+                    startTimer();
+                },
+                'ended': () => {
+                    log('Call ended', 'info');
+                    endCall();
+                },
+                'failed': (e) => {
+                    log(`Call failed: ${e.cause}`, 'error');
+                    endCall();
+                }
+            };
 
-            currentSession.on('progress', () => {
-                log('Call in progress...', 'info');
-                setStatus('calling', 'Ringing...');
-            });
-
-            currentSession.on('accepted', () => {
-                log('Call connected!', 'success');
-                setStatus('connected', 'In Call');
-                
-                // Update UI
-                callBtn.className = 'call-btn hangup';
-                callBtn.innerHTML = `
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 01-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.27 11.27 0 00-2.67-1.85.996.996 0 01-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/>
-                    </svg>
-                    End Call
-                `;
-                botSelector.style.display = 'none';
-                callTimer.classList.add('active');
-                visualizer.classList.add('active');
-                connectedBot.textContent = extension;
-                startTimer();
-            });
-
-            currentSession.on('ended', () => {
-                log('Call ended', 'info');
-                endCall();
-            });
-
-            currentSession.on('failed', (e) => {
-                log(`Call failed: ${e.cause}`, 'error');
-                endCall();
-            });
-
-            // Handle remote audio
-            currentSession.on('peerconnection', (e) => {
-                e.peerconnection.ontrack = (event) => {
-                    remoteAudio.srcObject = event.streams[0];
-                };
-            });
+            options.eventHandlers = eventHandlers;
+            currentSession = ua.call(`sip:${extension}@${CONFIG.realm}`, options);
         }
 
-        // End call
-        function endCall() {
-            if (currentSession) {
-                currentSession.terminate();
-                currentSession = null;
+        // End call - terminateSession: true to actively hang up, false if already ended
+        function endCall(terminateSession = false) {
+            if (terminateSession && currentSession) {
+                try {
+                    currentSession.terminate();
+                } catch (e) {
+                    console.log('Session terminate error:', e.message);
+                }
+            }
+            currentSession = null;
+            
+            // Stop local media tracks
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
             }
             
             stopTimer();
@@ -680,15 +940,134 @@
         // Button click handler
         callBtn.addEventListener('click', () => {
             if (currentSession) {
-                endCall();
+                endCall(true);  // true = actively terminate the call
             } else {
                 makeCall();
             }
         });
 
+        // Force play button click handler
+        forcePlayBtn.addEventListener('click', async () => {
+            log('Force play clicked...', 'info');
+            
+            if (remoteStream) {
+                // Re-assign stream to audio element
+                remoteAudio.srcObject = null;
+                remoteAudio.srcObject = remoteStream;
+            }
+            
+            remoteAudio.muted = false;
+            remoteAudio.volume = 1.0;
+            
+            // Resume any suspended audio contexts (for monitoring only)
+            if (audioMonitorContext && audioMonitorContext.state === 'suspended') {
+                await audioMonitorContext.resume();
+                log('Audio monitor context resumed', 'success');
+            }
+            
+            try {
+                await remoteAudio.play();
+                log('Force play successful!', 'success');
+            } catch (err) {
+                log(`Force play failed: ${err.message}`, 'error');
+            }
+            
+            updateAudioDebug();
+        });
+
+        // Apply settings (voice + prompt) to bot
+        async function applyBotSettings() {
+            const voice = voiceSelect.value;
+            const prompt = systemPrompt.value;
+            const extension = botExtension.value;
+            
+            log(`Applying settings to bot ${extension}...`, 'info');
+            
+            try {
+                const response = await fetch('/api/avr/bot', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        extension,
+                        voice,
+                        systemPrompt: prompt,
+                        temperature: 0.7
+                    })
+                });
+                
+                if (response.ok) {
+                    const result = await response.json();
+                    log(`Settings applied: ${result.voice}`, 'success');
+                    return true;
+                } else {
+                    const err = await response.text();
+                    log(`Settings failed: ${err}`, 'error');
+                    return false;
+                }
+            } catch (err) {
+                log(`Settings error: ${err.message}`, 'error');
+                return false;
+            }
+        }
+        
+        // Voice change handler - use /api/avr/bot endpoint
+        let voiceChangeTimeout = null;
+        voiceSelect.addEventListener('change', async () => {
+            const voice = voiceSelect.value;
+            const extension = botExtension.value;
+            const prompt = systemPrompt.value;
+            
+            log(`Changing voice to ${voice}...`, 'info');
+            voiceSelect.disabled = true;
+            
+            // Debounce to avoid rapid changes
+            if (voiceChangeTimeout) clearTimeout(voiceChangeTimeout);
+            
+            voiceChangeTimeout = setTimeout(async () => {
+                try {
+                    const response = await fetch(`/api/avr/bot`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ 
+                            voice, 
+                            extension,
+                            systemPrompt: prompt,
+                            temperature: 0.7
+                        })
+                    });
+                    
+                    if (response.ok) {
+                        log(`Voice changed to ${voice}`, 'success');
+                    } else {
+                        const err = await response.text();
+                        log(`Voice change failed: ${err}`, 'error');
+                    }
+                } catch (err) {
+                    log(`Voice change error: ${err.message}`, 'error');
+                } finally {
+                    voiceSelect.disabled = false;
+                }
+            }, 500);
+        });
+
+        // Apply settings button handler
+        document.getElementById('applyBtn').addEventListener('click', async () => {
+            const btn = document.getElementById('applyBtn');
+            btn.disabled = true;
+            btn.textContent = 'Applying...';
+            
+            await applyBotSettings();
+            
+            btn.textContent = 'Applied!';
+            setTimeout(() => {
+                btn.disabled = false;
+                btn.textContent = 'Apply Settings';
+            }, 2000);
+        });
+
         // Initialize on load
         window.addEventListener('load', () => {
-            log('Sonus AI WebPhone v1.0', 'info');
+            log('Sonus AI WebPhone v1.3', 'info');
             initPhone();
         });
     </script>
