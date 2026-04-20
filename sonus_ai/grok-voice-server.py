@@ -5,6 +5,7 @@ Keeps EVERYTHING the same, just swaps the voice backend.
 """
 
 import asyncio
+import os
 import websockets
 import json
 import base64
@@ -16,8 +17,10 @@ from datetime import datetime
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Grok Configuration
-GROK_API_KEY = "xai-UmoAXA4bFnf1JXcFxPMeFklM1g5oDgKMKclF7jSz1KPRf21rQGwG8V8CYqHzf0nnLgZiwNgVNLmdcH07"
+# Grok Configuration - SECURITY: loaded from environment (see sonus_ai/.env.template)
+GROK_API_KEY = os.getenv("XAI_API_KEY")
+if not GROK_API_KEY:
+    raise RuntimeError("Missing required environment variable: XAI_API_KEY")
 GROK_API_URL = "https://api.x.ai/v1/chat/completions"
 
 # Edge TTS for voice (keeping the same TTS system)

@@ -330,7 +330,8 @@ class AMIConfig:
     host: str = "127.0.0.1"
     port: int = 5038
     username: str = "admin"
-    password: str = "admin123"
+    # SECURITY: no default; must be provided via utils.config.Config.ASTERISK_AMI_PASSWORD (env var).
+    password: str = ""
     timeout: float = 10.0
 
 
@@ -625,12 +626,17 @@ class AsteriskAMI(TelephonyProvider):
         cmd = f"channel originate PJSIP/{clean_dest}@{trunk} extension {extension}@{context}"
 
         try:
+            # SECURITY: sudo password is loaded from environment.
+            # Preferred: configure passwordless sudo for the asterisk CLI via /etc/sudoers.d/
+            # and set SUDO_PASSWORD to an empty string. See SECURITY_ROTATION.md.
+            sudo_password = os.getenv("SUDO_PASSWORD")
+            sudo_stdin = f"{sudo_password}\n" if sudo_password else None
             # Try with sudo -S (password via stdin) or direct asterisk call
             result = subprocess.run(
                 ["sudo", "-S", "asterisk", "-rx", cmd],
                 capture_output=True,
                 text=True,
-                input="0000\n",  # sudo password
+                input=sudo_stdin,
                 timeout=10,
             )
 

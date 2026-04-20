@@ -3,14 +3,14 @@
 ## Your AWS Console Login Info:
 - **URL:** https://275044119689.signin.aws.amazon.com/console
 - **Username:** connectcredentials
-- **Password:** 524420jG$$
+- **Password:** ${AWS_CONSOLE_PASSWORD}
 
 ## Steps to Create Access Keys:
 
 ### 1. Login to AWS Console
 Open: https://275044119689.signin.aws.amazon.com/console
 - Username: `connectcredentials`
-- Password: `524420jG$$`
+- Password: `${AWS_CONSOLE_PASSWORD}`
 
 ### 2. Go to IAM
 After login, go to: https://console.aws.amazon.com/iam/

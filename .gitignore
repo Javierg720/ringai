@@ -1,0 +1,27 @@
+# Root-level gitignore. See sonus_ai/.gitignore for Python-specific rules.
+
+# Secrets / env files (SECURITY - NEVER COMMIT!)
+.env
+.env.local
+.env.production
+.env.*.local
+*credentials*.json
+google_credentials.json
+*.pem
+keypair.pem
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Binaries / archives
+ngrok
+ngrok.log
+*.tgz
+*.tar.gz
+
+# Large generated dumps
+**/all_code.txt
+**/ui_code.txt

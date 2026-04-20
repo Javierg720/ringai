@@ -8,11 +8,24 @@ venv/
 env/
 .env
 
-# AWS Credentials (SECURITY - NEVER COMMIT!)
-.aws_credentials_secure
+# Secrets / env files (SECURITY - NEVER COMMIT!)
+.env
+.env.local
+.env.production
+.env.*.local
 .env.amazon_connect
+.aws_credentials_secure
 aws-credentials.json
 *credentials*.json
+google_credentials.json
+# Rendered asterisk configs (contain substituted secrets)
+asterisk/conf/*.rendered.conf
+# Private keys / certs
+*.pem
+!cert.pem.example
+keypair.pem
+asterisk/conf/asterisk.key
+asterisk/conf/keys/asterisk.key
 
 # IDE
 .idea/

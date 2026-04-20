@@ -7,6 +7,7 @@ OpenAI-compatible API format.
 
 import asyncio
 import logging
+import os
 from typing import AsyncGenerator
 
 import httpx
@@ -26,7 +27,8 @@ class GrokLLMProvider:
 
     CHAT_API_URL = "https://api.x.ai/v1/chat/completions"
 
-    DEFAULT_API_KEY = "xai-rLOXKkPa4F5tjQS0PwncCkpgirsHYgwboL0wx8Ksk8W1JnbmVpWK8qDWp8Ljg3AfE6sSVCWlvjnclmfi"
+    # SECURITY: default key is loaded from env. See sonus_ai/.env.template.
+    DEFAULT_API_KEY = os.getenv("XAI_API_KEY")
 
     def __init__(
         self,
@@ -36,6 +38,11 @@ class GrokLLMProvider:
         max_tokens: int = 150,
     ):
         self.api_key = api_key or self.DEFAULT_API_KEY
+        if not self.api_key:
+            raise RuntimeError(
+                "Missing required environment variable: XAI_API_KEY "
+                "(or pass api_key explicitly)."
+            )
         self.model = self.MODELS.get(model, model)
         self.temperature = temperature
         self.max_tokens = max_tokens

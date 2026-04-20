@@ -4,6 +4,7 @@ Minimal dependencies - just websockets and browser speech recognition
 """
 
 import asyncio
+import os
 import websockets
 import json
 import base64
@@ -14,8 +15,10 @@ import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# xAI Grok API
-GROK_API_KEY = "xai-UmoAXA4bFnf1JXcFxPMeFklM1g5oDgKMKclF7jSz1KPRf21rQGwG8V8CYqHzf0nnLgZiwNgVNLmdcH07"
+# xAI Grok API - SECURITY: loaded from environment (see sonus_ai/.env.template)
+GROK_API_KEY = os.getenv("XAI_API_KEY")
+if not GROK_API_KEY:
+    raise RuntimeError("Missing required environment variable: XAI_API_KEY")
 GROK_API_URL = "https://api.x.ai/v1/chat/completions"
 
 class GrokVoiceSession:

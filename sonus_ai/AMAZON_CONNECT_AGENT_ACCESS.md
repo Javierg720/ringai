@@ -38,7 +38,7 @@ Then navigate to: **Contact Control Panel (CCP)** in the left menu
 
 #### Option 2: From Console
 1. Go to: https://my-dialer.my.connect.aws
-2. Log in with: `connectcredentials` / `524420jG$$`
+2. Log in with: `connectcredentials` / `${AWS_CONSOLE_PASSWORD}` (see SECURITY_ROTATION.md)
 3. Navigate to: **Routing** → **Contact Control Panel (CCP)**
 
 #### Option 3: Embedded in Your App

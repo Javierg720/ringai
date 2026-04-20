@@ -145,7 +145,7 @@ cd /home/ubuntu/Desktop/sonus/sonus_ai/infrastructure
 # Create .env file with secrets
 cat > .env << 'EOF'
 POSTGRES_PASSWORD=your_secure_password_here
-GRAFANA_PASSWORD=admin123
+GRAFANA_PASSWORD=your_secure_password_here
 SIGNALWIRE_PROJECT_ID=your_project_id
 SIGNALWIRE_TOKEN=your_token
 SIGNALWIRE_SPACE=your_space

@@ -110,7 +110,7 @@ Monitor and manage calls from the Amazon Connect Contact Control Panel (CCP):
 
 ### Login Credentials:
 - **Agent**: agent001
-- Or use AWS root login: `connectcredentials` / `524420jG$$`
+- Or use AWS root login: `connectcredentials` / `${AWS_CONSOLE_PASSWORD}` (see SECURITY_ROTATION.md)
 
 ## 📈 Monitoring Campaign Performance
 

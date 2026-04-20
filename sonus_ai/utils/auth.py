@@ -34,10 +34,18 @@ class AuthManager:
             return
 
         if not self.CREDENTIALS_FILE.exists():
+            # SECURITY: initial admin password must be provided via env var on first boot.
+            # Set INITIAL_ADMIN_PASSWORD in .env, then delete it after first successful login.
+            initial_admin_pw = os.getenv("INITIAL_ADMIN_PASSWORD")
+            if not initial_admin_pw:
+                raise RuntimeError(
+                    "Cannot bootstrap admin user: set INITIAL_ADMIN_PASSWORD env var. "
+                    "See SECURITY_ROTATION.md."
+                )
             default_credentials = {
                 "users": {
                     "admin": {
-                        "password_hash": self._hash_password("admin123"),
+                        "password_hash": self._hash_password(initial_admin_pw),
                         "role": "admin",
                         "created_at": "2024-01-01T00:00:00",
                     }

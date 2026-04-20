@@ -24,14 +24,15 @@ from groq import AsyncGroq
 # CONFIGURATION
 # ============================================================
 CONFIG = {
-    "GROQ_API_KEY": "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",
+    # SECURITY: API keys are loaded from environment variables. See sonus_ai/.env.template.
+    "GROQ_API_KEY": os.getenv("GROQ_API_KEY"),
     "AGENT_NAME": "Ava",
     "VOICE": "en-US-AvaNeural",
     "SPEED": 1.2,  # Slightly faster speech
     "TEMPERATURE": 0.7,
     "MODEL": "llama-3.3-70b-versatile",
-    "DEEPGRAM_API_KEY": "ba94c7f4a99356f7370e1cb7cbd49f0036441adf",  # For fast TTS
-    "PORT": 8081,
+    "DEEPGRAM_API_KEY": os.getenv("DEEPGRAM_API_KEY"),  # For fast TTS
+    "PORT": int(os.getenv("RINGAI_PORT", "8081")),
     "SYSTEM_PROMPT": """You are Ava, the friendly AI assistant for Ring AI.
 
 OPENING (always start with this):
@@ -77,6 +78,14 @@ CLOSE: "If you're interested, just click the Get Started button to get in touch 
 Stay focused on their needs and how Ring AI solves them. Keep it conversational!
 """,
 }
+
+# Fail fast if required secrets are not provided via environment.
+_missing = [k for k in ("GROQ_API_KEY", "DEEPGRAM_API_KEY") if not CONFIG.get(k)]
+if _missing:
+    raise RuntimeError(
+        f"Missing required environment variables: {', '.join(_missing)}. "
+        "See sonus_ai/.env.template and SECURITY_ROTATION.md."
+    )
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ringai-bot")

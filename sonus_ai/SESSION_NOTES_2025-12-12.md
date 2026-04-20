@@ -90,14 +90,14 @@ Added required Expo packages:
 
 | Service | Key/Value |
 |---------|-----------|
-| SignalWire Project ID | `f8b7dd0c-e023-4853-9860-599bc7567cb9` |
-| SignalWire Token | `PT660840bbd8898d096c11473c2e5a33f34d523aafa0472409` |
+| SignalWire Project ID | `${SIGNALWIRE_PROJECT_ID}` |
+| SignalWire Token | `${SIGNALWIRE_TOKEN}` (REVOKED - see SECURITY_ROTATION.md) |
 | SignalWire Space | `jmglobal.signalwire.com` |
-| Master Number | `+13059094231` |
+| Master Number | `${MASTER_NUMBER}` |
 | Webhook URL | `https://dialer.ringai.us` |
-| Groq API Key | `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` |
-| Deepgram API Key | `8e11a72804390b8f335fbd3e5a030fb4818fe003` |
-| Gemini API Key | `AIzaSyDAgKrJRtwiqn3a0etzKWTga9hGsFec4Ak` |
+| Groq API Key | `${GROQ_API_KEY}` (REVOKED - see SECURITY_ROTATION.md) |
+| Deepgram API Key | `${DEEPGRAM_API_KEY}` (REVOKED - see SECURITY_ROTATION.md) |
+| Gemini API Key | `${GEMINI_API_KEY}` (REVOKED - see SECURITY_ROTATION.md) |
 
 ---
 

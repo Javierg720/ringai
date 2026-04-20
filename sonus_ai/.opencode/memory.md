@@ -13,12 +13,12 @@
 ### AWS Console Login Credentials (SECURE!)
 - **Console URL:** https://275044119689.signin.aws.amazon.com/console
 - **Username:** connectcredentials
-- **Password:** 524420jG$$
+- **Password:** ${AWS_CONSOLE_PASSWORD} (REVOKED - see SECURITY_ROTATION.md)
 - **Account ID:** 275044119689
 
 ### AWS API Credentials (CREATED Dec 29, 2025)
-- **AWS Access Key ID:** AKIAUACPIGSE36WWYVNC
-- **AWS Secret Access Key:** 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
+- **AWS Access Key ID:** ${AWS_ACCESS_KEY_ID} (REVOKED - see SECURITY_ROTATION.md)
+- **AWS Secret Access Key:** ${AWS_SECRET_ACCESS_KEY} (REVOKED - see SECURITY_ROTATION.md)
 - **Status:** ✅ Active and configured
 - **User ARN:** arn:aws:iam::275044119689:user/connectcredentials
 
@@ -93,12 +93,12 @@ aws connect list-queues --instance-id 7a962bab-e31d-4563-97b2-90e116e7c501 --reg
 - **Port:** 22
 - **Protocol:** SFTP
 - **Username:** a2316665
-- **Password:** 524420jG$$$$
+- **Password:** ${SFTP_PASSWORD} (REVOKED - see SECURITY_ROTATION.md)
 - **Domain:** capclover.com
 
 ### SFTP Command
 ```bash
-sshpass -p '524420jG$$$$' sftp -oPort=22 a2316665@access-5019121259.webspace-host.com
+sshpass -p "$SFTP_PASSWORD" sftp -oPort=22 a2316665@access-5019121259.webspace-host.com
 ```
 
 ---
@@ -298,7 +298,7 @@ cloverseo/
 ### Upload Process
 ```bash
 # SFTP upload command
-sshpass -p '524420jG$$$$' sftp -oPort=22 a2316665@access-5019121259.webspace-host.com
+sshpass -p '${SFTP_PASSWORD}' sftp -oPort=22 a2316665@access-5019121259.webspace-host.com
 cd capclover/help
 put index.html
 put sitemap.xml
@@ -342,7 +342,7 @@ SignalWire SIP ($0.010/min) → Asterisk → AudioSocket → AVR Bot Pool
 ### SignalWire SIP Credentials
 - **Username:** endpoint1
 - **Domain:** jmglobal-599bc7567cb9.sip.signalwire.com
-- **Password:** SecurePass123!
+- **Password:** ${SIGNALWIRE_SIP_PASSWORD} (REVOKED - see SECURITY_ROTATION.md)
 - **Full URI:** endpoint1@jmglobal-599bc7567cb9.sip.signalwire.com
 
 ### What's Running on AWS (as of Dec 13)
@@ -455,7 +455,7 @@ The "Try Me" button connects to a voice bot at `api.ringai.us` running on IONOS 
 **VPS Credentials:**
 - Host: 74.208.155.38
 - User: root
-- Password: JednxpA7
+- Password: ${VPS_ROOT_PASSWORD} (REVOKED - see SECURITY_ROTATION.md)
 
 **Bot Configuration:**
 - Server file: `/opt/sonus/server.py`
@@ -477,7 +477,7 @@ The "Try Me" button connects to a voice bot at `api.ringai.us` running on IONOS 
 
 **Restart Bot Command:**
 ```bash
-sshpass -p 'JednxpA7' ssh root@74.208.155.38 "fuser -k 8081/tcp; cd /opt/sonus && nohup /opt/sonus/venv/bin/python /opt/sonus/server.py > /tmp/sonus.log 2>&1 &"
+sshpass -p '${VPS_ROOT_PASSWORD}' ssh root@74.208.155.38 "fuser -k 8081/tcp; cd /opt/sonus && nohup /opt/sonus/venv/bin/python /opt/sonus/server.py > /tmp/sonus.log 2>&1 &"
 ```
 
 ### Pitch Deck PDF
@@ -520,7 +520,7 @@ aors=webphone
 [webphone-auth]
 type=auth
 username=webphone
-password=webphone123
+password=${WEBPHONE_SIP_PASSWORD}
 ```
 
 ### Deleted Old PDF

@@ -4552,7 +4552,7 @@ class AsteriskAMI(TelephonyProvider):
                 ["sudo", "-S", "asterisk", "-rx", cmd],
                 capture_output=True,
                 text=True,
-                input="0000\n",  # sudo password
+                input=f"{os.getenv('SUDO_PASSWORD','')}\n",  # sudo password from env
                 timeout=10,
             )
 

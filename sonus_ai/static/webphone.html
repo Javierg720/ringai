@@ -521,7 +521,8 @@
             server: currentHost === 'localhost' || currentHost === '127.0.0.1' ? '3.151.198.109' : currentHost,
             wsPort: 8089,
             sipUser: 'webphone',
-            sipPassword: 'webphone123',
+            // SECURITY: SIP password must be injected server-side (e.g. via /api/webphone-config).
+            sipPassword: window.__RINGAI_CONFIG__?.sipPassword || '',
             realm: '3.151.198.109',
             // Use proxied /ws path when on HTTPS domain, direct port when on IP
             wsUrl: isSecure ? `wss://${currentHost}/ws` : `wss://3.151.198.109:8089/ws`

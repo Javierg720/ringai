@@ -17,7 +17,12 @@ const path = require('path');
 // Configuration
 const BRIDGE_PORT = process.env.BRIDGE_PORT || 8765;
 const GROK_BACKEND_URL = process.env.GROK_BACKEND_URL || 'wss://3.151.198.109:8000/rtc';
-const GROK_API_KEY = process.env.XAI_API_KEY || 'xai-UmoAXA4bFnf1JXcFxPMeFklM1g5oDgKMKclF7jSz1KPRf21rQGwG8V8CYqHzf0nnLgZiwNgVNLmdcH07';
+// SECURITY: loaded from environment (see sonus_ai/.env.template)
+const GROK_API_KEY = process.env.XAI_API_KEY;
+if (!GROK_API_KEY) {
+    console.error('Missing required environment variable: XAI_API_KEY');
+    process.exit(1);
+}
 
 // Create Express app and HTTP server
 const app = express();
