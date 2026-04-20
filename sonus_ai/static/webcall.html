@@ -190,9 +190,12 @@
         const CONFIG = {
             wsUrl: 'wss://dialer.ringai.us:8089/ws',
             sipUser: 'webphone',
-            sipPassword: 'webphone123',
+            // SECURITY: credentials must be injected server-side (do NOT hardcode in static HTML).
+            // These fields are populated by a server-rendered template or fetched from /api/webphone-config.
+            sipPassword: window.__RINGAI_CONFIG__?.sipPassword || '',
             realm: 'dialer.ringai.us',
-            xaiApiKey: 'xai-rLOXKkPa4F5tjQS0PwncCkpgirsHYgwboL0wx8Ksk8W1JnbmVpWK8qDWp8Ljg3AfE6sSVCWlvjnclmfi'
+            // xAI API key should NEVER be shipped to the browser. Proxy all xAI calls through the backend.
+            xaiApiKey: window.__RINGAI_CONFIG__?.xaiApiKey || ''
         };
 
         // State

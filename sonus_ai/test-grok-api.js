@@ -3,7 +3,12 @@
 // Test Grok API connection
 const https = require('https');
 
-const API_KEY = 'xai-UmoAXA4bFnf1JXcFxPMeFklM1g5oDgKMKclF7jSz1KPRf21rQGwG8V8CYqHzf0nnLgZiwNgVNLmdcH07';
+// SECURITY: loaded from environment (see sonus_ai/.env.template)
+const API_KEY = process.env.XAI_API_KEY;
+if (!API_KEY) {
+    console.error('Missing required environment variable: XAI_API_KEY');
+    process.exit(1);
+}
 
 const data = JSON.stringify({
     model: 'grok-3',

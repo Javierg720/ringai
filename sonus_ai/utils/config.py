@@ -82,7 +82,8 @@ class Config(BaseSettings):
     ASTERISK_AMI_HOST: str = "127.0.0.1"
     ASTERISK_AMI_PORT: int = 5038
     ASTERISK_AMI_USERNAME: str = "sonus"
-    ASTERISK_AMI_PASSWORD: str = "sonus123"
+    # SECURITY: no default; must be provided via env var ASTERISK_AMI_PASSWORD.
+    ASTERISK_AMI_PASSWORD: str = ""
 
     # Asterisk WebSocket (for WebPhone)
     ASTERISK_WSS_URL: str = "wss://dialer.ringai.us:8089/ws"

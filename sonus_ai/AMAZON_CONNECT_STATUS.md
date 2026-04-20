@@ -3,7 +3,7 @@
 ## ✅ Completed Setup
 
 ### 1. AWS Credentials Configured
-- AWS Access Key ID: `AKIAUACPIGSE36WWYVNC`
+- AWS Access Key ID: `${AWS_ACCESS_KEY_ID}` (see sonus_ai/.env.template)
 - AWS Account: `275044119689`
 - Region: `us-west-2`
 - IAM User: `connectcredentials`
@@ -96,8 +96,8 @@ aws connect start-outbound-voice-contact \
 
 ```ini
 # .env.amazon_connect
-AWS_ACCESS_KEY_ID=AKIAUACPIGSE36WWYVNC
-AWS_SECRET_ACCESS_KEY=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
+AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
 AWS_REGION=us-west-2
 AMAZON_CONNECT_INSTANCE_ID=7a962bab-e31d-4563-97b2-90e116e7c501
 AMAZON_CONNECT_INSTANCE_ARN=arn:aws:connect:us-west-2:275044119689:instance/7a962bab-e31d-4563-97b2-90e116e7c501

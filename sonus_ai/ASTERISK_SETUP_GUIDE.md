@@ -149,14 +149,14 @@ GROQ_API_KEY=your_groq_key
 
 # SignalWire (for REST API operations)
 SIGNALWIRE_PROJECT_ID=f8b7dd0c-e023-4853-9860-599bc7567cb9
-SIGNALWIRE_TOKEN=PT660840bbd8898d096c11473c2e5a33f34d523aafa0472409
+SIGNALWIRE_TOKEN=${SIGNALWIRE_TOKEN}
 SIGNALWIRE_SPACE=jmglobal
 
 # Asterisk AMI
 AMI_HOST=localhost
 AMI_PORT=5038
 AMI_USERNAME=admin
-AMI_PASSWORD=admin123
+AMI_PASSWORD=${ASTERISK_AMI_PASSWORD}
 ```
 
 ## Bot Pool Details
@@ -174,7 +174,7 @@ AMI_PASSWORD=admin123
 1. Configure softphone with testphone credentials:
    - Server: your-server-ip:5060
    - Username: testphone
-   - Password: test123
+   - Password: ${TESTPHONE_SIP_PASSWORD}
 2. Dial extension 9092-9111 to connect to a bot
 
 ### Test Outbound Call

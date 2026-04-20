@@ -99,7 +99,7 @@ Once approved (typically 1-2 hours), you can start calling.
 
 **Login**:
 - **Agent**: agent001
-- **Or use AWS Login**: connectcredentials / 524420jG$$
+- **Or use AWS Login**: connectcredentials / ${AWS_CONSOLE_PASSWORD} (see SECURITY_ROTATION.md)
 
 ### Step 2: Set Agent to "Available"
 
@@ -173,7 +173,7 @@ Stored in `call_history` table in your database.
 
 ### 1. **Test the Agent Screen**:
    - Go to: https://my-dialer.my.connect.aws/contact-control-panel
-   - Login with: agent001 / 524420jG$$
+   - Login with: agent001 / ${AWS_CONSOLE_PASSWORD}
 
 ### 2. **Check Quota Status**:
 ```bash

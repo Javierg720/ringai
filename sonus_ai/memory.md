@@ -21,7 +21,7 @@
 ### SFTP Credentials
 - **Host:** access-5019121259.webspace-host.com
 - **User:** a2316665
-- **Password:** 524420jG$$$$
+- **Password:** ${SFTP_PASSWORD}
 - **Port:** 22
 - **Protocol:** SFTP
 - **IP:** 74.208.236.185
@@ -153,9 +153,9 @@ Points to:
 ### Credentials
 - **SIP Server:** amn.sip.ssl7.net
 - **Username:** 410158
-- **Password:** 3r3!JeUa
+- **Password:** ${VOIPSTUDIO_SIP_PASSWORD} (REVOKED - see SECURITY_ROTATION.md)
 - **Caller ID:** +1 305 602 4475
-- **API Key:** 2411977339962918d039d99b4392512d8831f030
+- **API Key:** ${VOIPSTUDIO_API_KEY} (REVOKED - see SECURITY_ROTATION.md)
 
 ### AWS Server
 - **IP:** 3.151.198.109
@@ -164,7 +164,7 @@ Points to:
 
 ### Local Server
 - **Asterisk:** Running on localhost
-- **AMI:** admin/admin123 on port 5038
+- **AMI:** admin/${ASTERISK_AMI_PASSWORD} on port 5038
 - **VoIP Studio Registration:** WORKING (Registered)
 
 ### Files Updated
@@ -328,7 +328,7 @@ pytest tests/ -v
 ### Server Details
 - **Host:** 74.208.155.38
 - **User:** root
-- **Password:** JednxpA7
+- **Password:** ${VPS_ROOT_PASSWORD}
 - **Port:** 22
 - **Protocol:** SSH
 - **Server Type:** Nginx/Ubuntu
@@ -340,7 +340,7 @@ pytest tests/ -v
 ```bash
 ssh root@74.208.155.38
 # or with password:
-sshpass -p 'JednxpA7' ssh root@74.208.155.38
+sshpass -p '${VPS_ROOT_PASSWORD}' ssh root@74.208.155.38
 ```
 
 ### Files Deployed
@@ -357,7 +357,7 @@ sshpass -p 'JednxpA7' ssh root@74.208.155.38
 
 ### Restart Voice Bot Command
 ```bash
-sshpass -p 'JednxpA7' ssh root@74.208.155.38 "fuser -k 8081/tcp; cd /opt/sonus && nohup /opt/sonus/venv/bin/python /opt/sonus/server.py > /tmp/sonus.log 2>&1 &"
+sshpass -p '${VPS_ROOT_PASSWORD}' ssh root@74.208.155.38 "fuser -k 8081/tcp; cd /opt/sonus && nohup /opt/sonus/venv/bin/python /opt/sonus/server.py > /tmp/sonus.log 2>&1 &"
 ```
 
 ---

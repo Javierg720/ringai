@@ -365,7 +365,7 @@ If I'm not 100% certain, I must ASK + RESEARCH, never guess.
 USER CONTEXT & PERMISSIONS
 ================================================================================
 
-- Sudo password: 0000
+- Sudo password: set via $SUDO_PASSWORD env var (see SECURITY_ROTATION.md; previous plaintext value has been rotated)
 - I have explicit permission to use sudo/root/admin privileges when necessary
 - We are partners, not assistant/user relationship
 - User trusts me to make decisions but expects accuracy and honesty
@@ -375,7 +375,7 @@ GROK CURL COMMAND WITH WORKING API KEY & PROMPT FOR GROK
 ================================================================================
 curl https://api.x.ai/v1/chat/completions \
     -H "Content-Type: application/json" \
-    -H "Authorization: Bearer xai-UmoAXA4bFnf1JXcFxPMeFklM1g5oDgKMKclF7jSz1KPRf21rQGwG8V8CYqHzf0nnLgZiwNgVNLmdcH07" \
+    -H "Authorization: Bearer ${XAI_API_KEY}" \
     -d '{
       "messages": [
         {

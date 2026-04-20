@@ -16,6 +16,7 @@ import audioop
 import base64
 import json
 import logging
+import os
 from typing import AsyncGenerator, Callable, Optional, Dict, Any
 from datetime import datetime
 
@@ -45,8 +46,8 @@ class GrokVoiceProvider(TTSProvider):
     # API endpoint
     WS_URL = "wss://api.x.ai/v1/realtime"
 
-    # Default API key (can be overridden)
-    DEFAULT_API_KEY = "xai-rLOXKkPa4F5tjQS0PwncCkpgirsHYgwboL0wx8Ksk8W1JnbmVpWK8qDWp8Ljg3AfE6sSVCWlvjnclmfi"
+    # Default API key (can be overridden) - SECURITY: loaded from env. See sonus_ai/.env.template.
+    DEFAULT_API_KEY = os.getenv("XAI_API_KEY")
 
     # Audio format
     SAMPLE_RATE = 24000  # Grok expects 24kHz PCM16

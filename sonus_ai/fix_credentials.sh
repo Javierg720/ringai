@@ -1,21 +1,25 @@
 #!/bin/bash
+# SECURITY: access key id is read from env var $AWS_ACCESS_KEY_ID (see sonus_ai/.env.template).
 echo "🔐 Let's fix the AWS credentials"
 echo "================================"
+if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+    echo "ERROR: set \$AWS_ACCESS_KEY_ID first (export AWS_ACCESS_KEY_ID=AKIA...)"
+    exit 1
+fi
 echo ""
-echo "Your Access Key ID: AKIAUACPIGSE36WWYVNC"
+echo "Your Access Key ID: $AWS_ACCESS_KEY_ID"
 echo ""
 echo "Please double-check and paste the EXACT Secret Access Key"
 echo "(Should be exactly 40 characters)"
 echo ""
 read -p "Paste Secret Access Key: " SECRET_KEY
 echo ""
-echo "You entered: $SECRET_KEY"
 echo "Length: $(echo -n "$SECRET_KEY" | wc -c) characters"
 echo ""
 read -p "Is this correct? (y/n): " CONFIRM
 
 if [ "$CONFIRM" = "y" ]; then
-    aws configure set aws_access_key_id AKIAUACPIGSE36WWYVNC
+    aws configure set aws_access_key_id "$AWS_ACCESS_KEY_ID"
     aws configure set aws_secret_access_key "$SECRET_KEY"
     aws configure set region us-west-2
     aws configure set output json

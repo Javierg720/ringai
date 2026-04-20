@@ -25,10 +25,15 @@ async def create_aws_access_keys():
     print("🚀 Starting automated AWS access key creation...")
     print("=" * 60)
 
-    # AWS Console credentials
+    # AWS Console credentials - SECURITY: loaded from env.
+    import os as _os
     console_url = "https://275044119689.signin.aws.amazon.com/console"
-    username = "connectcredentials"
-    password = "524420jG$$"
+    username = _os.getenv("AWS_CONSOLE_USERNAME", "connectcredentials")
+    password = _os.getenv("AWS_CONSOLE_PASSWORD")
+    if not password:
+        raise RuntimeError(
+            "Missing required environment variable: AWS_CONSOLE_PASSWORD"
+        )
 
     async with async_playwright() as p:
         # Launch browser in headless mode
